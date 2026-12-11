@@ -519,8 +519,18 @@ pub async fn fetch_stock_data(symbol: String, range: String) -> Result<StockData
     let volumes = extract_f64(&quote["volume"]);
 
     let meta = &result["meta"];
-    let current_price = meta["regularMarketPrice"].as_f64();
-    let previous_close = meta["chartPreviousClose"].as_f64();
+    let valid_closes_vec: Vec<f64> = closes.iter().copied().filter(|c| !c.is_nan() && *c > 0.0).collect();
+    let current_price = meta["regularMarketPrice"].as_f64().or_else(|| valid_closes_vec.last().copied());
+    let previous_close = meta["previousClose"]
+        .as_f64()
+        .or_else(|| {
+            if valid_closes_vec.len() >= 2 {
+                Some(valid_closes_vec[valid_closes_vec.len() - 2])
+            } else {
+                None
+            }
+        })
+        .or_else(|| meta["chartPreviousClose"].as_f64());
     let mut long_name = meta.get("longName")
         .and_then(|v| v.as_str())
         .or_else(|| meta.get("shortName").and_then(|v| v.as_str()))
@@ -863,7 +873,7 @@ async fn fetch_single_stock_data_limited(client: &reqwest::Client, symbol: &str)
             cand.clone()
         };
         let url = format!(
-            "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1y&interval=1d",
+            "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=5d&interval=1d",
             encoded_sym
         );
         if let Ok(resp) = client.get(&url).send().await {
@@ -879,7 +889,8 @@ async fn fetch_single_stock_data_limited(client: &reqwest::Client, symbol: &str)
                 let closes = extract_f64(&quote["close"]);
                 let volumes = extract_f64(&quote["volume"]);
                 let meta = &result["meta"];
-                let current_price = meta["regularMarketPrice"].as_f64();
+                let valid_closes_vec: Vec<f64> = closes.iter().copied().filter(|c| !c.is_nan() && *c > 0.0).collect();
+                let current_price = meta["regularMarketPrice"].as_f64().or_else(|| valid_closes_vec.last().copied());
                 let mut long_name = meta.get("longName")
                     .and_then(|v| v.as_str())
                     .or_else(|| meta.get("shortName").and_then(|v| v.as_str()))
@@ -889,7 +900,16 @@ async fn fetch_single_stock_data_limited(client: &reqwest::Client, symbol: &str)
                 if let Some(zh_name) = get_chinese_stock_name(cand) {
                     long_name = zh_name;
                 }
-                let prev = meta["chartPreviousClose"].as_f64();
+                let prev = meta["previousClose"]
+                    .as_f64()
+                    .or_else(|| {
+                        if valid_closes_vec.len() >= 2 {
+                            Some(valid_closes_vec[valid_closes_vec.len() - 2])
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| meta["chartPreviousClose"].as_f64());
 
                 let ohlcv = OhlcvData {
                     timestamp: timestamps,
@@ -1035,9 +1055,9 @@ pub async fn fetch_market_overview() -> Result<Vec<MarketOverviewItem>, String> 
                             .or_else(|| valid_closes.last().copied())
                             .unwrap_or(0.0);
 
-                        let prev_close = meta["chartPreviousClose"].as_f64()
-                            .or_else(|| meta["previousClose"].as_f64())
+                        let prev_close = meta["previousClose"].as_f64()
                             .or_else(|| if len >= 2 { Some(valid_closes[len - 2]) } else { None })
+                            .or_else(|| meta["chartPreviousClose"].as_f64())
                             .unwrap_or(current_price);
 
                         let change = current_price - prev_close;

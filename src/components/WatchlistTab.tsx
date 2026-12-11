@@ -156,21 +156,9 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
   // 展開買進批次詳情
   const [expandedSymbols, setExpandedSymbols] = useState<Record<string, boolean>>({});
 
+  // 訂閱股票清單更新
   useEffect(() => {
     return subscribeStocks((s) => setStockDb(s));
-  }, []);
-
-  // 初始即時價格預載入（從官方資料庫極速載入真實收盤價，避免等待或假數據）
-  useEffect(() => {
-    const initialPrices: Record<string, number> = {};
-    for (const [code, fund] of Object.entries(twseFundamentals as Record<string, any>)) {
-      if (fund?.close_price && Number(fund.close_price) > 0) {
-        initialPrices[`${code}.TW`] = Number(fund.close_price);
-        initialPrices[`${code}.TWO`] = Number(fund.close_price);
-        initialPrices[code] = Number(fund.close_price);
-      }
-    }
-    setPrices((prev) => ({ ...initialPrices, ...prev }));
   }, []);
 
   // 標準化資料結構 (支援舊版 PortfolioEntry 相容轉換與代號標準化)
@@ -209,7 +197,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
     return Object.keys(normalized).length > 0 ? normalized : { "我的自選股": [] };
   }, [stockDb]);
 
-  // 刷新即時行情報價（真實連線查詢每檔自選股最新市價）
+  // 刷新即時行情報價（優先透過單次批次即時報價 API 取回所有自選股真實最新成交價，零舊價污染）
   const fetchQuotes = useCallback(async (currentLists: Record<string, TradeRecord[]>) => {
     const allSymbols = Array.from(
       new Set(Object.values(currentLists).flatMap((items) => items.map((it) => it.symbol)).filter(Boolean))
@@ -218,28 +206,52 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
 
     setRefreshingPrices(true);
     try {
-      const promises = allSymbols.map(async (sym) => {
-        try {
-          const d = await stockService.getStockData(sym, "1mo");
-          if (d?.info?.symbol && d?.info?.current_price) {
-            return { symbol: d.info.symbol, rawSym: sym, price: Number(d.info.current_price?.value) };
+      const newPrices: Record<string, number> = {};
+      const recordPrice = (sym: string, price: number, rawSym?: string) => {
+        if (!sym || isNaN(price) || price <= 0) return;
+        const clean = sym.trim().toUpperCase();
+        newPrices[clean] = price;
+        if (rawSym) newPrices[rawSym.trim().toUpperCase()] = price;
+        if (!clean.startsWith("^")) {
+          const code = clean.split(".")[0];
+          newPrices[code] = price;
+          newPrices[`${code}.TW`] = price;
+          newPrices[`${code}.TWO`] = price;
+        }
+      };
+
+      // 1. 優先透過批次即時報價引擎一次取回全部自選股最新成交價 (避免多筆併發觸發 CORS 代理 429 限流)
+      try {
+        const batchList = await stockService.getBatchStockData(allSymbols);
+        if (Array.isArray(batchList)) {
+          for (const item of batchList) {
+            const p = Number(item?.info?.current_price?.value);
+            if (item?.info?.symbol && !isNaN(p) && p > 0) {
+              recordPrice(item.info.symbol, p);
+            }
           }
-        } catch {}
-        return null;
+        }
+      } catch (batchErr) {
+        console.warn("Batch quote fetch failed, falling back to sequential:", batchErr);
+      }
+
+      // 2. 若仍有少數個股未在批次中返回，逐檔依序補抓
+      const missingSyms = allSymbols.filter((sym) => {
+        const clean = sym.trim().toUpperCase();
+        const code = clean.split(".")[0];
+        return !(newPrices[clean] > 0 || (!clean.startsWith("^") && newPrices[code] > 0));
       });
 
-      const settled = await Promise.allSettled(promises);
-      const newPrices: Record<string, number> = {};
-      for (const res of settled) {
-        if (res.status === "fulfilled" && res.value) {
-          newPrices[res.value.symbol] = res.value.price;
-          newPrices[res.value.rawSym] = res.value.price;
-          const code = res.value.symbol.split(".")[0];
-          newPrices[code] = res.value.price;
-          newPrices[`${code}.TW`] = res.value.price;
-          newPrices[`${code}.TWO`] = res.value.price;
-        }
+      for (const sym of missingSyms) {
+        try {
+          const d = await stockService.getStockData(sym, "5d");
+          const p = Number(d?.info?.current_price?.value);
+          if (d?.info?.symbol && !isNaN(p) && p > 0) {
+            recordPrice(d.info.symbol, p, sym);
+          }
+        } catch {}
       }
+
       if (Object.keys(newPrices).length > 0) {
         setPrices((prev) => ({ ...prev, ...newPrices }));
       }
@@ -249,6 +261,15 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
       setRefreshingPrices(false);
     }
   }, []);
+
+  // 當自選股分頁處於開啟狀態時，每 60 秒自動刷新一次盤中即時市價
+  useEffect(() => {
+    if (isActive === false) return;
+    const timer = setInterval(() => {
+      fetchQuotes(lists);
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [isActive, lists, fetchQuotes]);
 
   // 雲端與本機資料同步與監聽
   useEffect(() => {
@@ -357,6 +378,10 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
   // ─── FIFO 損益會計核心計算 (未實現 + 已實現) ──────────────────────────
   const ledger = useMemo(() => {
     const feeRate = deductFees ? 0.001425 * feeDiscount : 0;
+    const calcBrokerFee = (rawAmount: number) => {
+      if (!deductFees || feeDiscount <= 0 || rawAmount <= 0) return 0;
+      return Math.max(Math.floor(rawAmount * feeRate), 20);
+    };
 
     // 依股票代號分組
     const bySymbol: Record<string, TradeRecord[]> = {};
@@ -396,7 +421,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
 
         if (type === "BUY") {
           const rawCost = price * shares;
-          const buyFee = deductFees ? Math.max(Math.floor(rawCost * feeRate), 1) : 0;
+          const buyFee = calcBrokerFee(rawCost);
           buyLots.push({
             id: trade.id || `${trade.date}-${Math.random()}`,
             date: trade.date,
@@ -409,7 +434,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
           let sharesToSell = shares;
           const sellPrice = price;
           const rawRevenue = sellPrice * shares;
-          const sellFee = deductFees ? Math.max(Math.floor(rawRevenue * feeRate), 1) : 0;
+          const sellFee = calcBrokerFee(rawRevenue);
           const tax = deductFees ? Math.floor(rawRevenue * (isEtf ? 0.001 : 0.003)) : 0;
 
           while (sharesToSell > 0 && buyLots.length > 0) {
@@ -489,15 +514,16 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
         const totalCost = buyLots.reduce((acc, l) => acc + (l.price * l.shares + l.buyFee), 0);
         const avgBuyPrice = remainingShares > 0 ? buyLots.reduce((acc, l) => acc + l.price * l.shares, 0) / remainingShares : 0;
 
-        const curPrice = prices[symbol] || avgBuyPrice || 0;
-        const rawMarketValue = curPrice * remainingShares;
-        const estSellFee = deductFees && remainingShares > 0 ? Math.max(Math.floor(rawMarketValue * feeRate), 1) : 0;
-        const estTax = deductFees && remainingShares > 0 ? Math.floor(rawMarketValue * (isEtf ? 0.001 : 0.003)) : 0;
-        const netMarketValue = rawMarketValue - estSellFee - estTax;
-        const pnl = remainingShares > 0 ? netMarketValue - totalCost : 0;
-        const roi = totalCost > 0 ? (pnl / totalCost) * 100 : 0;
-
         const coCode = symbol.split(".")[0];
+        const curPrice = prices[symbol] || prices[coCode] || prices[`${coCode}.TW`] || prices[`${coCode}.TWO`] || 0;
+        const hasLivePrice = curPrice > 0;
+        const rawMarketValue = hasLivePrice ? curPrice * remainingShares : 0;
+        const estSellFee = hasLivePrice && remainingShares > 0 ? calcBrokerFee(rawMarketValue) : 0;
+        const estTax = hasLivePrice && deductFees && remainingShares > 0 ? Math.floor(rawMarketValue * (isEtf ? 0.001 : 0.003)) : 0;
+        const netMarketValue = hasLivePrice ? rawMarketValue - estSellFee - estTax : 0;
+        const pnl = hasLivePrice && remainingShares > 0 ? netMarketValue - totalCost : 0;
+        const roi = hasLivePrice && totalCost > 0 ? (pnl / totalCost) * 100 : 0;
+
         const fund = (twseFundamentals as Record<string, any>)[coCode];
         const cashDiv = fund?.cash_dividend != null ? Number(fund.cash_dividend) : 0;
         const stockDiv = fund?.stock_dividend != null ? Number(fund.stock_dividend) : 0;
@@ -509,7 +535,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
           const isQualified = !!(exDate && (cashDiv > 0 || stockDiv > 0) && lot.date < exDate);
           const lotGrossDividend = isQualified && cashDiv > 0 ? Math.round(cashDiv * lot.shares) : 0;
           const lotStockShares = isQualified && stockDiv > 0 ? Math.round(lot.shares * (stockDiv / 10)) : 0;
-          const lotStockDividendValue = lotStockShares * curPrice;
+          const lotStockDividendValue = hasLivePrice ? lotStockShares * curPrice : 0;
           return {
             ...lot,
             isQualified,
@@ -530,8 +556,8 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
         const taxCredit85 = Math.min(Math.floor(estGrossDividend * 0.085), 80000);
         const estNetDividend = Math.max(estGrossDividend - nhiPremium - bankFee, 0);
         const estTotalDividendValue = estNetDividend + estStockDividendValue;
-        const totalPnlWithDividends = pnl + estTotalDividendValue;
-        const totalRoiWithDividends = totalCost > 0 ? (totalPnlWithDividends / totalCost) * 100 : 0;
+        const totalPnlWithDividends = hasLivePrice ? pnl + estTotalDividendValue : 0;
+        const totalRoiWithDividends = hasLivePrice && totalCost > 0 ? (totalPnlWithDividends / totalCost) * 100 : 0;
 
         unrealizedHoldings.push({
           symbol,
@@ -585,7 +611,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
       const note = symTrades.find((t) => t.note)?.note || "";
       const holding = unrealizedHoldings.find((h) => h.symbol === symbol);
       const remainingShares = holding ? holding.remainingShares : 0;
-      const curPrice = prices[symbol] || (fund?.close_price ? Number(fund.close_price) : 0);
+      const curPrice = prices[symbol] || prices[coCode] || prices[`${coCode}.TW`] || prices[`${coCode}.TWO`] || 0;
 
       // 每張 (1,000 股) 配股股數與除權價值
       const stockDividendSharesPerLot = stockDiv > 0 ? Math.round(1000 * (stockDiv / 10)) : 0;
@@ -624,11 +650,13 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
       return a.symbol.localeCompare(b.symbol);
     });
 
-    // 總結統計
+    // 總結統計 (僅對已取得即時市價的持倉計算市值與未實現損益，避免載入瞬間出現假虧損)
+    const pricedHoldings = unrealizedHoldings.filter((h) => h.curPrice > 0);
     const totalUnrealizedCost = unrealizedHoldings.reduce((acc, h) => acc + h.cost, 0);
-    const totalMarketValue = unrealizedHoldings.reduce((acc, h) => acc + h.marketValue, 0);
-    const totalUnrealizedPnl = unrealizedHoldings.reduce((acc, h) => acc + h.pnl, 0);
-    const totalUnrealizedRoi = totalUnrealizedCost > 0 ? (totalUnrealizedPnl / totalUnrealizedCost) * 100 : 0;
+    const pricedUnrealizedCost = pricedHoldings.reduce((acc, h) => acc + h.cost, 0);
+    const totalMarketValue = pricedHoldings.reduce((acc, h) => acc + h.marketValue, 0);
+    const totalUnrealizedPnl = pricedHoldings.reduce((acc, h) => acc + h.pnl, 0);
+    const totalUnrealizedRoi = pricedUnrealizedCost > 0 ? (totalUnrealizedPnl / pricedUnrealizedCost) * 100 : 0;
 
     const totalRealizedCost = realizedTrades.reduce((acc, r) => acc + r.cost, 0);
     const totalRealizedRevenue = realizedTrades.reduce((acc, r) => acc + r.revenue, 0);
@@ -1521,12 +1549,12 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
 
                             {/* 即時市價 */}
                             <td style={{ padding: "12px", textAlign: "right", color: isWarm ? "#18181b" : "#ffffff", fontWeight: 800 }}>
-                              ${h.curPrice.toFixed(2)}
+                              {h.curPrice > 0 ? `$${h.curPrice.toFixed(2)}` : (refreshingPrices ? "更新中..." : "--")}
                             </td>
 
                             {/* 市值 */}
                             <td style={{ padding: "12px", textAlign: "right", color: isWarm ? "#18181b" : "#ffffff", fontWeight: 700 }}>
-                              NT$ {h.marketValue.toLocaleString()}
+                              {h.curPrice > 0 ? `NT$ ${Math.round(h.marketValue).toLocaleString()}` : "--"}
                             </td>
 
                             {/* 股利政策 (現金 / 配股) */}
@@ -1578,28 +1606,48 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                             {/* 預估未實現損益 (含權息) */}
                             <td style={{
                               padding: "12px", textAlign: "right", fontWeight: 800,
-                              color: h.totalPnlWithDividends >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
+                              color: h.curPrice <= 0
+                                ? (isWarm ? "#57534e" : "#94a3b8")
+                                : h.totalPnlWithDividends >= 0
+                                  ? (isWarm ? "#dc2626" : "#ff5252")
+                                  : (isWarm ? "#15803d" : "#4caf50")
                             }}>
-                              <div>
-                                {h.totalPnlWithDividends >= 0 ? "+" : ""}NT$ {h.totalPnlWithDividends.toLocaleString()}
-                              </div>
-                              <div style={{ fontSize: "0.70rem", color: isWarm ? "#57534e" : "#94a3b8", fontWeight: 400 }}>
-                                (未實現 {h.pnl >= 0 ? "+" : ""}${h.pnl.toLocaleString()} {h.estTotalDividendValue > 0 ? `+ 權息 $${h.estTotalDividendValue.toLocaleString()}` : ""})
-                              </div>
+                              {h.curPrice > 0 ? (
+                                <>
+                                  <div>
+                                    {h.totalPnlWithDividends >= 0 ? "+" : ""}NT$ {Math.round(h.totalPnlWithDividends).toLocaleString()}
+                                  </div>
+                                  <div style={{ fontSize: "0.70rem", color: isWarm ? "#57534e" : "#94a3b8", fontWeight: 400 }}>
+                                    (未實現 {h.pnl >= 0 ? "+" : ""}${Math.round(h.pnl).toLocaleString()} {h.estTotalDividendValue > 0 ? `+ 權息 $${Math.round(h.estTotalDividendValue).toLocaleString()}` : ""})
+                                  </div>
+                                </>
+                              ) : (
+                                <span>{refreshingPrices ? "計算中..." : "--"}</span>
+                              )}
                             </td>
 
                             {/* 報酬率 */}
                             <td style={{
                               padding: "12px", textAlign: "right", fontWeight: 800,
-                              color: h.totalRoiWithDividends >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
+                              color: h.curPrice <= 0
+                                ? (isWarm ? "#57534e" : "#94a3b8")
+                                : h.totalRoiWithDividends >= 0
+                                  ? (isWarm ? "#dc2626" : "#ff5252")
+                                  : (isWarm ? "#15803d" : "#4caf50")
                             }}>
-                              <div>
-                                {h.totalRoiWithDividends >= 0 ? "+" : ""}{h.totalRoiWithDividends.toFixed(2)}%
-                              </div>
-                              {h.estTotalDividendValue > 0 && (
-                                <div style={{ fontSize: "0.70rem", color: isWarm ? "#57534e" : "#94a3b8", fontWeight: 400 }}>
-                                  (價差 {h.roi >= 0 ? "+" : ""}{h.roi.toFixed(2)}%)
-                                </div>
+                              {h.curPrice > 0 ? (
+                                <>
+                                  <div>
+                                    {h.totalRoiWithDividends >= 0 ? "+" : ""}{h.totalRoiWithDividends.toFixed(2)}%
+                                  </div>
+                                  {h.estTotalDividendValue > 0 && (
+                                    <div style={{ fontSize: "0.70rem", color: isWarm ? "#57534e" : "#94a3b8", fontWeight: 400 }}>
+                                      (價差 {h.roi >= 0 ? "+" : ""}{h.roi.toFixed(2)}%)
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <span>--</span>
                               )}
                             </td>
 

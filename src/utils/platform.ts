@@ -357,6 +357,168 @@ async function fetchFinMindOhlcv(coId: string, range = "1y"): Promise<OhlcvData 
   return null;
 }
 
+// ─── 單次請求批次即時報價引擎 (Yahoo TW ApacLibraCharts + Yahoo v7 Spark 雙引擎) ───
+async function fetchLiveBatchQuotes(rawSymbols: string[]): Promise<StockData[]> {
+  if (!rawSymbols || rawSymbols.length === 0) return [];
+  await initStockDict();
+
+  const normalizedList: string[] = [];
+  const seen = new Set<string>();
+  for (const s of rawSymbols) {
+    if (!s || !s.trim()) continue;
+    let sym = s.trim().toUpperCase();
+    const pure = sym.split(".")[0];
+    if (!sym.startsWith("^") && /^[0-9A-Z]{4,6}$/.test(pure) && /\d/.test(pure)) {
+      const canonical = STOCK_CODE_TO_SYMBOL.get(pure);
+      if (canonical) {
+        sym = canonical;
+      } else if (!sym.includes(".")) {
+        sym = `${pure}.TW`;
+      }
+    }
+    if (!seen.has(sym)) {
+      seen.add(sym);
+      normalizedList.push(sym);
+    }
+  }
+
+  interface LiveQuoteHit {
+    symbol: string;
+    name: string;
+    price: number;
+    prevClose: number;
+    timestamps: number[];
+    closes: number[];
+  }
+  const hitByCode = new Map<string, LiveQuoteHit>();
+  const recordHit = (hit: LiveQuoteHit) => {
+    hitByCode.set(hit.symbol.toUpperCase(), hit);
+    const pure = hit.symbol.split(".")[0].toUpperCase();
+    if (pure && !hit.symbol.startsWith("^")) {
+      hitByCode.set(pure, hit);
+    }
+  };
+
+  const chunkSize = 20;
+  for (let offset = 0; offset < normalizedList.length; offset += chunkSize) {
+    const chunk = normalizedList.slice(offset, offset + chunkSize);
+
+    // 1) 優先透過 Yahoo 奇摩股市官方批次即時 Tick API (單次 HTTP 取回 20 檔上市/上櫃/興櫃即時成交價與昨收)
+    try {
+      const apacUrl = `https://tw.stock.yahoo.com/_td-stock/api/resource/FinanceChartService.ApacLibraCharts;symbols=${encodeURIComponent(JSON.stringify(chunk))};type=tick`;
+      const apacArr = await fetchCorsJson(apacUrl, 8500);
+      if (Array.isArray(apacArr)) {
+        const nowTs = Math.floor(Date.now() / 1000);
+        for (const it of apacArr) {
+          const sym = String(it?.symbol || "").toUpperCase();
+          const meta = it?.chart?.meta || {};
+          const price = Number(meta.regularMarketPrice);
+          if (sym && !isNaN(price) && price > 0) {
+            const prevRaw = Number(meta.previousClose ?? meta.chartPreviousClose ?? price);
+            const prevClose = !isNaN(prevRaw) && prevRaw > 0 ? prevRaw : price;
+            const pure = sym.split(".")[0];
+            const name = getChineseStockName(sym) || getChineseStockName(pure) || meta.name || sym;
+            recordHit({
+              symbol: sym,
+              name,
+              price,
+              prevClose,
+              timestamps: [nowTs],
+              closes: [price],
+            });
+          }
+        }
+      }
+    } catch {}
+
+    // 2) 對尚未命中的標的 (或跨市場/自動 .TW <-> .TWO 切換)，使用 Yahoo v7 Spark 批次日 K API 補齊
+    const missingSyms: string[] = [];
+    for (const sym of chunk) {
+      const pure = sym.split(".")[0].toUpperCase();
+      if (!hitByCode.has(sym) && (sym.startsWith("^") || !hitByCode.has(pure))) {
+        missingSyms.push(sym);
+        if (sym.endsWith(".TW")) missingSyms.push(`${pure}.TWO`);
+        else if (sym.endsWith(".TWO")) missingSyms.push(`${pure}.TW`);
+      }
+    }
+
+    if (missingSyms.length > 0) {
+      try {
+        const encList = Array.from(new Set(missingSyms)).map((s) =>
+          s.startsWith("^") ? "%5E" + s.slice(1) : encodeURIComponent(s)
+        );
+        const sparkUrl = `https://query1.finance.yahoo.com/v7/finance/spark?symbols=${encList.join(",")}&range=5d&interval=1d`;
+        const sparkJson = await fetchCorsJson(sparkUrl, 8500);
+        const sparkResults = sparkJson?.spark?.result;
+        if (Array.isArray(sparkResults)) {
+          for (const item of sparkResults) {
+            const sym = String(item?.symbol || "").toUpperCase();
+            const resp0 = item?.response?.[0];
+            const meta = resp0?.meta || {};
+            const rawTs: number[] = resp0?.timestamp || [];
+            const rawC: (number | null)[] = resp0?.indicators?.quote?.[0]?.close || [];
+            const tsList: number[] = [];
+            const cList: number[] = [];
+            for (let i = 0; i < rawTs.length; i++) {
+              const c = rawC[i];
+              if (typeof c === "number" && !isNaN(c) && c > 0) {
+                tsList.push(rawTs[i]);
+                cList.push(c);
+              }
+            }
+            const price = Number(meta.regularMarketPrice ?? (cList.length > 0 ? cList[cList.length - 1] : NaN));
+            if (sym && !isNaN(price) && price > 0) {
+              const prevRaw = Number(
+                meta.previousClose ?? (cList.length >= 2 ? cList[cList.length - 2] : (meta.chartPreviousClose ?? price))
+              );
+              const prevClose = !isNaN(prevRaw) && prevRaw > 0 ? prevRaw : price;
+              const pure = sym.split(".")[0];
+              const name = getChineseStockName(sym) || getChineseStockName(pure) || meta.longName || meta.shortName || sym;
+              recordHit({
+                symbol: sym,
+                name,
+                price,
+                prevClose,
+                timestamps: tsList.length > 0 ? tsList : [Math.floor(Date.now() / 1000)],
+                closes: cList.length > 0 ? cList : [price],
+              });
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const out: StockData[] = [];
+  const emitted = new Set<string>();
+  for (const s of rawSymbols) {
+    if (!s || !s.trim()) continue;
+    const up = s.trim().toUpperCase();
+    const pure = up.split(".")[0];
+    const hit = hitByCode.get(up) || (!up.startsWith("^") ? hitByCode.get(pure) : undefined);
+    if (hit && !emitted.has(hit.symbol)) {
+      emitted.add(hit.symbol);
+      out.push({
+        ohlcv: {
+          timestamp: hit.timestamps,
+          open: hit.closes,
+          high: hit.closes,
+          low: hit.closes,
+          close: hit.closes,
+          volume: hit.closes.map(() => 0),
+        },
+        info: {
+          symbol: hit.symbol,
+          name: hit.name,
+          current_price: mkYahoo(hit.price),
+          previous_close: mkYahoo(hit.prevClose),
+        },
+      });
+    }
+  }
+  return out;
+}
+
 // 抓取或產生單檔股票資料 (包含 OhlcvData 與 StockInfo)
 const memoryStockCache = new Map<string, { data: StockData; expireAt: number }>();
 
@@ -396,10 +558,6 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
   let stockName = getChineseStockName(normSym) || getChineseStockName(coId) || symbol;
 
   const officialFund = (FUND_MAP && FUND_MAP[coId]) ? FUND_MAP[coId] : null;
-  if (officialFund && officialFund.close_price != null && Number(officialFund.close_price) > 0) {
-    curPrice = Number(officialFund.close_price);
-    prevClose = officialFund.open_price ? Number(officialFund.open_price) : (officialFund.change ? curPrice - Number(officialFund.change) : curPrice);
-  }
 
   // 1. 優先透過 Yahoo Finance (支援 r.jina.ai 穩定 CORS 穿透與 JSON 解包) 獲取完整即時歷史日 K 線
   const candidateSymbols = [normSym];
@@ -448,7 +606,7 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
         if (closes.length >= 1) {
           const meta = result.meta || {};
           curPrice = meta.regularMarketPrice ?? closes[closes.length - 1];
-          prevClose = meta.chartPreviousClose ?? meta.previousClose ?? (closes.length > 1 ? closes[closes.length - 2] : curPrice);
+          prevClose = meta.previousClose ?? (closes.length >= 2 ? closes[closes.length - 2] : (meta.chartPreviousClose ?? curPrice));
           const zhName = getChineseStockName(symCandidate) || getChineseStockName(coId);
           stockName = zhName || meta.longName || meta.shortName || symbol;
           normSym = symCandidate;
@@ -475,25 +633,25 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
     }
   }
 
-  // 3. 若外部網路未連上或歷史 K 線不足，嚴格拋出錯誤或保持為空，絕不捏造 1 根假 K 線
-  if (!ohlcvData || ohlcvData.close.length === 0) {
-    if (officialFund && officialFund.close_price != null && Number(officialFund.close_price) > 0) {
-      curPrice = Number(officialFund.close_price);
-      prevClose = officialFund.open_price ? Number(officialFund.open_price) : (officialFund.change ? curPrice - Number(officialFund.change) : curPrice);
-      ohlcvData = {
-        timestamp: [],
-        open: [],
-        high: [],
-        low: [],
-        close: [],
-        volume: [],
-      };
+  // 3. 若單股日 K 線端點暫時受限，嘗試透過批次即時報價引擎取得最新真實成交價；絕不回退至靜態舊收盤價
+  let finalOhlcv: OhlcvData;
+  if (ohlcvData && ohlcvData.close.length > 0) {
+    finalOhlcv = ohlcvData;
+  } else {
+    const liveBatch = await fetchLiveBatchQuotes([normSym]);
+    if (liveBatch.length > 0 && liveBatch[0].ohlcv.close.length > 0) {
+      const b = liveBatch[0];
+      finalOhlcv = b.ohlcv;
+      curPrice = b.info.current_price?.value ?? b.ohlcv.close[b.ohlcv.close.length - 1];
+      prevClose = b.info.previous_close?.value ?? curPrice;
+      normSym = b.info.symbol;
+      stockName = b.info.name || stockName;
     } else {
       throw new Error(`無法連線取得【${stockName} (${normSym})】之真實歷史日 K 線，請檢查網路連線。`);
     }
   }
 
-  // 2. 抓取或生成基本面財務比率
+  // 4. 整合官方財報資料庫基本面指標 (Tauri 桌面環境下額外嘗試抓取 quoteSummary)
   const seedFund = getDeterministicFundamentals(coId, normSym, curPrice, stockName);
   let revGrowth: number | null = seedFund.revGrowth;
   let earnGrowth: number | null = seedFund.earnGrowth;
@@ -512,33 +670,34 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
   let marketCap: number | null = seedFund.marketCap;
   let summary = seedFund.summary;
 
-  // 嘗試透過 CORS 代理抓取 Yahoo quoteSummary 即時數據 (若成功則覆蓋為即時數據)
   let yahooLive = false;
-  try {
-    const sumTarget = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(normSym)}?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile`;
-    const json = await fetchCorsJson(sumTarget, 5000);
-    const qs = json?.quoteSummary?.result?.[0];
-    if (qs) {
-      const fd = qs.financialData || {};
-      const ks = qs.defaultKeyStatistics || {};
-      const sd = qs.summaryDetail || {};
-      const ap = qs.assetProfile || {};
+  if (isTauri()) {
+    try {
+      const sumTarget = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(normSym)}?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile`;
+      const json = await fetchCorsJson(sumTarget, 4000);
+      const qs = json?.quoteSummary?.result?.[0];
+      if (qs) {
+        const fd = qs.financialData || {};
+        const ks = qs.defaultKeyStatistics || {};
+        const sd = qs.summaryDetail || {};
+        const ap = qs.assetProfile || {};
 
-      if (fd.revenueGrowth?.raw != null) revGrowth = fd.revenueGrowth.raw;
-      if (fd.earningsGrowth?.raw != null) earnGrowth = fd.earningsGrowth.raw;
-      if (fd.returnOnEquity?.raw != null) roe = fd.returnOnEquity.raw;
-      if (fd.grossMargins?.raw != null) gm = fd.grossMargins.raw;
-      if (fd.profitMargins?.raw != null) nm = fd.profitMargins.raw;
-      if (fd.debtToEquity?.raw != null) de = fd.debtToEquity.raw;
-      if (fd.currentRatio?.raw != null) cr = fd.currentRatio.raw;
-      if (fd.freeCashflow?.raw != null) fcf = fd.freeCashflow.raw;
-      if (ks.trailingPE?.raw != null || sd.trailingPE?.raw != null) pe = ks.trailingPE?.raw || sd.trailingPE?.raw;
-      if (ks.priceToBook?.raw != null) pb = ks.priceToBook.raw;
-      if (sd.dividendYield?.raw != null) dy = sd.dividendYield.raw;
-      if (ap.longBusinessSummary) summary = ap.longBusinessSummary;
-      yahooLive = true;
-    }
-  } catch {}
+        if (fd.revenueGrowth?.raw != null) revGrowth = fd.revenueGrowth.raw;
+        if (fd.earningsGrowth?.raw != null) earnGrowth = fd.earningsGrowth.raw;
+        if (fd.returnOnEquity?.raw != null) roe = fd.returnOnEquity.raw;
+        if (fd.grossMargins?.raw != null) gm = fd.grossMargins.raw;
+        if (fd.profitMargins?.raw != null) nm = fd.profitMargins.raw;
+        if (fd.debtToEquity?.raw != null) de = fd.debtToEquity.raw;
+        if (fd.currentRatio?.raw != null) cr = fd.currentRatio.raw;
+        if (fd.freeCashflow?.raw != null) fcf = fd.freeCashflow.raw;
+        if (ks.trailingPE?.raw != null || sd.trailingPE?.raw != null) pe = ks.trailingPE?.raw || sd.trailingPE?.raw;
+        if (ks.priceToBook?.raw != null) pb = ks.priceToBook.raw;
+        if (sd.dividendYield?.raw != null) dy = sd.dividendYield.raw;
+        if (ap.longBusinessSummary) summary = ap.longBusinessSummary;
+        yahooLive = true;
+      }
+    } catch {}
+  }
 
   // Determine if values came from Yahoo Proxy (live) or MOPS static JSON
   const repPeriod = officialFund?.report_period || "2026 Q2";
@@ -549,7 +708,7 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
   // revGrowth/earnGrowth/roe/gm/de/cr/fcf may have been overwritten by Yahoo proxy
   // We track liveness via a flag set in the Yahoo proxy fetch block above
   const result: StockData = {
-    ohlcv: ohlcvData,
+    ohlcv: finalOhlcv,
     info: {
       symbol: normSym,
       name: stockName,
@@ -863,7 +1022,12 @@ async function refreshLiveMarketQuotes(): Promise<void> {
   } catch {}
 }
 
-    case "fetch_batch_stock_data":
+    case "fetch_batch_stock_data": {
+      const symbols: string[] = args.symbols || [];
+      const liveQuotes = await fetchLiveBatchQuotes(symbols);
+      return liveQuotes as unknown as T;
+    }
+
     case "fetch_batch_stock_data_full": {
       // 掃描開始前非同步更新全市場即時報價
       refreshLiveMarketQuotes().catch(() => {});

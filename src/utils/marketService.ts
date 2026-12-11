@@ -253,7 +253,7 @@ async function fetchSingleIndexQuote(meta: MarketIndexMeta): Promise<MarketIndex
       const closes = rawCloses.filter((c) => typeof c === "number" && !isNaN(c) && c > 0);
       const len = closes.length;
       const currentPrice = metaObj.regularMarketPrice ?? (len > 0 ? closes[len - 1] : 0);
-      const prevClose = metaObj.chartPreviousClose ?? metaObj.previousClose ?? (len >= 2 ? closes[len - 2] : currentPrice);
+      const prevClose = metaObj.previousClose ?? (len >= 2 ? closes[len - 2] : (metaObj.chartPreviousClose ?? currentPrice));
       const change = currentPrice - prevClose;
       const changePct = prevClose > 0 ? (change / prevClose) * 100 : 0;
 
