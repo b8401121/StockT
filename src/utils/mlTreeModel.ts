@@ -68,7 +68,7 @@ export function evaluateMLModel(features: MLFeatures): MLInferenceResult {
     features.dividendYield,
   ];
 
-  // 1. Z-Score Standardization (Null-safe: Missing values imputed to 0 neutral standardized score)
+  // 1. Unit Alignment + Z-Score Standardization with ±3σ Winsorization (Null-safe)
   const normVec: number[] = new Array(TOTAL_CANONICAL_FACTORS);
   for (let i = 0; i < TOTAL_CANONICAL_FACTORS; i++) {
     const v = rawVec[i];
@@ -76,8 +76,20 @@ export function evaluateMLModel(features: MLFeatures): MLInferenceResult {
     if (v === null || v === undefined || isNaN(v) || !isFinite(v)) {
       normVec[i] = 0.0; // Strictly Neutral 0 (No artificial bias fabrication)
     } else {
+      let scaledV = v;
+      // Defensive unit alignment:
+      // - currentRatio (idx 13): spec mean=185 (%) — convert ratio (e.g. 2.50) to percentage (250.0)
+      if (i === 13 && scaledV > 0 && scaledV <= 10) {
+        scaledV = scaledV * 100;
+      }
+      // - freeCashFlow (idx 14): spec mean=50 (億元) — convert raw NTD (e.g. 1.2e12) to 億元 (12000)
+      if (i === 14 && Math.abs(scaledV) >= 1e5) {
+        scaledV = scaledV / 1e8;
+      }
       const std = spec.std > 0 ? spec.std : 1.0;
-      normVec[i] = (v - spec.mean) / std;
+      const rawZ = (scaledV - spec.mean) / std;
+      // Winsorize extreme outliers to [-3.0, +3.0] so no single feature saturates the ensemble
+      normVec[i] = Math.max(-3.0, Math.min(3.0, rawZ));
     }
   }
 

@@ -1,4 +1,4 @@
-import { mkMops, mkYahoo, OhlcvData } from "../utils/platform";
+import { isTauri, mkMops, mkYahoo, OhlcvData } from "../utils/platform";
 import React, { useState, useRef, useEffect } from "react";
 import { StockInfoFull } from "../utils/analysis";
 import { evaluateAIAlpha, AIAlphaResult, fmtFixed, metricVal } from "../utils/aiAlphaModel";
@@ -253,109 +253,219 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
         return isNaN(n) ? undefined : n;
       };
 
-      const BATCH_SIZE = 16;
-      for (let i = 0; i < total; i += BATCH_SIZE) {
-        if (cancelRef.current) break;
+      const buildBaseInfo = (key: string): { info: StockInfoFull; symbol: string; baseCurP: number; basePrevP: number } => {
+        const p = fundamentalsMap[key] || {};
+        const symbol = p.symbol || `${key}.TW`;
+        const baseCurP = safeNum(p.close_price ?? p.current_price ?? p.c) || 0;
+        const basePrevP = safeNum(p.previous_close) ?? (p.close_price && p.change != null ? Number(p.close_price) - Number(p.change) : baseCurP);
 
-        const chunkKeys = targetKeys.slice(i, Math.min(i + BATCH_SIZE, total));
-        const currentProgress = Math.round(((i + chunkKeys.length) / total) * 100);
-        
-        setProgress(currentProgress);
-        setProgressMsg(`正在進行 18 維多因子推論 ${i + 1}~${Math.min(i + BATCH_SIZE, total)} / ${total} 檔... (已精選 ${matchedStocks.length} 檔)`);
+        const info: StockInfoFull = {
+          symbol,
+          name: p.name || p.n || key,
+          current_price: baseCurP > 0 ? mkMops(baseCurP) : undefined,
+          previous_close: basePrevP > 0 ? mkMops(basePrevP) : undefined,
+          pe: (safeNum(p.pe)) != null ? mkMops((safeNum(p.pe))!) : undefined,
+          tw_pe: (safeNum(p.tw_pe ?? p.pe)) != null ? mkMops((safeNum(p.tw_pe ?? p.pe))!) : undefined,
+          pb: (safeNum(p.pb)) != null ? mkMops((safeNum(p.pb))!) : undefined,
+          dividend_yield: (() => { const v = safeNum(p.dividend_yield) ?? (safeNum(p.dividend_yield_pct) != null ? safeNum(p.dividend_yield_pct)! / 100 : null); return v != null ? mkMops(v) : undefined; })(),
+          eps: (safeNum(p.eps)) != null ? mkMops((safeNum(p.eps))!) : undefined,
+          roe: (safeNum(p.roe)) != null ? mkMops((safeNum(p.roe))!) : undefined,
+          profit_margins: (safeNum(p.profit_margins)) != null ? mkMops((safeNum(p.profit_margins))!) : undefined,
+          gross_margins: (safeNum(p.gross_margins)) != null ? mkMops((safeNum(p.gross_margins))!) : undefined,
+          operating_margins: (safeNum(p.operating_margins)) != null ? mkMops((safeNum(p.operating_margins))!) : undefined,
+          revenue_growth: (safeNum(p.revenue_growth)) != null ? mkMops((safeNum(p.revenue_growth))!) : undefined,
+          earnings_growth: (safeNum(p.earnings_growth)) != null ? mkMops((safeNum(p.earnings_growth))!) : undefined,
+          debt_to_equity: (safeNum(p.debt_to_equity)) != null ? mkMops((safeNum(p.debt_to_equity))!) : undefined,
+          current_ratio: (safeNum(p.current_ratio)) != null ? mkMops((safeNum(p.current_ratio))!) : undefined,
+          quick_ratio: (safeNum(p.quick_ratio)) != null ? mkMops((safeNum(p.quick_ratio))!) : undefined,
+          free_cashflow: (safeNum(p.free_cashflow)) != null ? mkMops((safeNum(p.free_cashflow))!) : undefined,
+          operating_cashflow: (safeNum(p.operating_cashflow)) != null ? mkMops((safeNum(p.operating_cashflow))!) : undefined,
+          market_cap: (safeNum(p.market_cap)) != null ? mkMops((safeNum(p.market_cap))!) : undefined,
+        };
+        return { info, symbol, baseCurP, basePrevP };
+      };
 
-        const chunkResults = await Promise.allSettled(
-          chunkKeys.map(async (key) => {
-            const p = fundamentalsMap[key] || {};
-            const symbol = p.symbol || `${key}.TW`;
-
-            const curP = p.close_price || p.current_price || p.c || 0;
-            const prevP = p.previous_close || (p.close_price && p.change != null ? p.close_price - p.change : curP);
-
-            const info: StockInfoFull = {
-              symbol,
-              name: p.name || p.n || key,
-              current_price: mkYahoo(safeNum(curP) || 0),
-              previous_close: mkYahoo(safeNum(prevP) || 0),
-              pe: (safeNum(p.pe)) != null ? mkMops((safeNum(p.pe))!) : undefined,
-              tw_pe: (safeNum(p.tw_pe ?? p.pe)) != null ? mkMops((safeNum(p.tw_pe ?? p.pe))!) : undefined,
-              pb: (safeNum(p.pb)) != null ? mkMops((safeNum(p.pb))!) : undefined,
-              dividend_yield: (() => { const v = safeNum(p.dividend_yield) ?? (safeNum(p.dividend_yield_pct) != null ? safeNum(p.dividend_yield_pct)! / 100 : null); return v != null ? mkMops(v) : undefined; })(),
-              eps: (safeNum(p.eps)) != null ? mkMops((safeNum(p.eps))!) : undefined,
-              roe: (safeNum(p.roe)) != null ? mkMops((safeNum(p.roe))!) : undefined,
-              profit_margins: (safeNum(p.profit_margins)) != null ? mkMops((safeNum(p.profit_margins))!) : undefined,
-              gross_margins: (safeNum(p.gross_margins)) != null ? mkMops((safeNum(p.gross_margins))!) : undefined,
-              operating_margins: (safeNum(p.operating_margins)) != null ? mkMops((safeNum(p.operating_margins))!) : undefined,
-              revenue_growth: (safeNum(p.revenue_growth)) != null ? mkMops((safeNum(p.revenue_growth))!) : undefined,
-              earnings_growth: (safeNum(p.earnings_growth)) != null ? mkMops((safeNum(p.earnings_growth))!) : undefined,
-              debt_to_equity: (safeNum(p.debt_to_equity)) != null ? mkMops((safeNum(p.debt_to_equity))!) : undefined,
-              current_ratio: (safeNum(p.current_ratio)) != null ? mkMops((safeNum(p.current_ratio))!) : undefined,
-              quick_ratio: (safeNum(p.quick_ratio)) != null ? mkMops((safeNum(p.quick_ratio))!) : undefined,
-              free_cashflow: (safeNum(p.free_cashflow)) != null ? mkMops((safeNum(p.free_cashflow))!) : undefined,
-              operating_cashflow: (safeNum(p.operating_cashflow)) != null ? mkMops((safeNum(p.operating_cashflow))!) : undefined,
-              market_cap: (safeNum(p.market_cap)) != null ? mkMops((safeNum(p.market_cap))!) : undefined,
-            };
-
-            let liveOhlcv: OhlcvData | null = null;
-            let ohlcvMissing = false;
-            try {
-              const liveData = await stockService.getStockData(symbol, "1y");
-              if (liveData?.ohlcv && liveData.ohlcv.close.length >= 20) {
-                liveOhlcv = liveData.ohlcv;
-              } else {
-                ohlcvMissing = true;
-              }
-            } catch {
-              ohlcvMissing = true;
-            }
-
-            const aiResult = evaluateAIAlpha(info, curP, prevP, liveOhlcv);
-            return { aiResult, info, ohlcvMissing };
-          })
-        );
-
-        // 🛡️ 嚴格計數守恆律 (Conservation Invariant) 記錄
-        for (const res of chunkResults) {
-          runningAudit.evaluated++;
-
-          if (res.status === "rejected") {
-            runningAudit.dataFetchError++;
-            continue;
-          }
-
-          const { aiResult, info, ohlcvMissing } = res.value;
-
-          if (ohlcvMissing) {
-            runningAudit.ohlcvDegradedCount++;
-          }
-
-          if (aiResult.availableFactorCount < 5) {
-            runningAudit.qualityRejected++;
-          } else if (selectedStrat.filterFn(aiResult, info)) {
-            runningAudit.selected++;
-            matchedStocks.push({
-              ...aiResult,
-              rank: 0,
-              info,
-            });
-          } else {
-            runningAudit.strategyRejected++;
-          }
+      const recordEvaluatedStock = (aiResult: AIAlphaResult, info: StockInfoFull, ohlcvMissing: boolean) => {
+        runningAudit.evaluated++;
+        if (ohlcvMissing) {
+          runningAudit.ohlcvDegradedCount++;
         }
+        if (aiResult.availableFactorCount < 5) {
+          runningAudit.qualityRejected++;
+        } else if (selectedStrat.filterFn(aiResult, info)) {
+          runningAudit.selected++;
+          matchedStocks.push({
+            ...aiResult,
+            rank: 0,
+            info,
+          });
+        } else {
+          runningAudit.strategyRejected++;
+        }
+      };
 
+      const updateAuditProgress = () => {
         runningAudit.skipped = runningAudit.universe - runningAudit.evaluated;
         runningAudit.isConserved = (
           runningAudit.evaluated === (runningAudit.selected + runningAudit.strategyRejected + runningAudit.qualityRejected + runningAudit.dataFetchError)
         ) && (
           runningAudit.universe === (runningAudit.evaluated + runningAudit.skipped)
         );
-
-        // 🛡️ Deterministic Progressive Ranking
         const currentRanked = deterministicSortRankedStocks(matchedStocks, strategy);
         currentRanked.forEach((item, idx) => { item.rank = idx + 1; });
         setResults(currentRanked);
         setAuditMetrics({ ...runningAudit });
+      };
 
+      const evaluateWithLiveOhlcv = async (key: string, liveQuotePrice?: number, liveQuotePrev?: number) => {
+        const { info, symbol, baseCurP, basePrevP } = buildBaseInfo(key);
+        let liveOhlcv: OhlcvData | null = null;
+        let ohlcvMissing = false;
+        let effectiveCurP = liveQuotePrice && liveQuotePrice > 0 ? liveQuotePrice : baseCurP;
+        let effectivePrevP = liveQuotePrev && liveQuotePrev > 0 ? liveQuotePrev : basePrevP;
+
+        try {
+          const liveData = await stockService.getStockData(symbol, "1y");
+          if (liveData?.ohlcv && liveData.ohlcv.close.length >= 20) {
+            liveOhlcv = liveData.ohlcv;
+            const liveP = safeNum(liveData.info?.current_price?.value) ?? liveOhlcv.close[liveOhlcv.close.length - 1];
+            const livePrev = safeNum(liveData.info?.previous_close?.value)
+              ?? (liveOhlcv.close.length >= 2 ? liveOhlcv.close[liveOhlcv.close.length - 2] : liveP);
+            if (liveP > 0) {
+              effectiveCurP = liveP;
+              effectivePrevP = livePrev > 0 ? livePrev : liveP;
+              info.current_price = mkYahoo(effectiveCurP);
+              info.previous_close = mkYahoo(effectivePrevP);
+            }
+          } else {
+            ohlcvMissing = true;
+          }
+        } catch {
+          ohlcvMissing = true;
+        }
+
+        if (effectiveCurP > 0 && info.current_price?.source !== "Yahoo Finance") {
+          info.current_price = mkYahoo(effectiveCurP);
+          info.previous_close = mkYahoo(effectivePrevP);
+        }
+
+        const aiResult = evaluateAIAlpha(info, effectiveCurP, effectivePrevP, liveOhlcv);
+        return { aiResult, info, ohlcvMissing };
+      };
+
+      const useTwoStageWebFunnel = !isTauri() && total > 40;
+
+      if (useTwoStageWebFunnel) {
+        // ─── Web 端兩階段漏斗掃描：避免對 1,979 檔狂打單股代理觸發 429 限流 ───
+        setProgress(10);
+        setProgressMsg(`🚀 兩階段漏斗初篩中：正在以 10 維基本面/估值因子快篩全市場 ${total} 檔...`);
         await new Promise((r) => setTimeout(r, 0));
+
+        const stage1Entries = targetKeys.map((key) => {
+          const { info, symbol, baseCurP, basePrevP } = buildBaseInfo(key);
+          const preResult = evaluateAIAlpha(info, baseCurP, basePrevP, null);
+          return { key, symbol, info, preResult };
+        });
+
+        // 依策略方向做確定性初篩排序，挑選最具潛力的前 24 檔進入第二階段完整 1 年即時 K 線推論
+        const sortedStage1 = [...stage1Entries].sort((a, b) => {
+          const scoreDiff = strategy === "landmine_risk"
+            ? a.preResult.normalizedScore - b.preResult.normalizedScore
+            : b.preResult.normalizedScore - a.preResult.normalizedScore;
+          if (Math.abs(scoreDiff) >= 0.0001) return scoreDiff;
+          const nA = Number(a.key);
+          const nB = Number(b.key);
+          if (Number.isFinite(nA) && Number.isFinite(nB) && nA !== nB) return nA - nB;
+          return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+        });
+
+        const STAGE2_LIMIT = Math.min(24, sortedStage1.length);
+        const stage2Set = new Set(sortedStage1.slice(0, STAGE2_LIMIT).map((x) => x.key));
+        const stage2Entries = sortedStage1.slice(0, STAGE2_LIMIT);
+
+        // 先記錄非第二階段標的之初篩審計結果 (完整維持 Conservation Invariant)
+        for (const entry of stage1Entries) {
+          if (!stage2Set.has(entry.key)) {
+            recordEvaluatedStock(entry.preResult, entry.info, true);
+          }
+        }
+        updateAuditProgress();
+
+        // 第二階段前先以單次批次即時報價 API 更新 24 檔候選股最新盤中價
+        const liveQuoteMap = new Map<string, { price: number; prev: number }>();
+        try {
+          setProgress(25);
+          setProgressMsg(`⚡ 正在批次更新前 ${STAGE2_LIMIT} 檔高潛力候選股即時成交價...`);
+          const batchQuotes = await stockService.getBatchStockData(stage2Entries.map((e) => e.symbol));
+          if (Array.isArray(batchQuotes)) {
+            for (const q of batchQuotes) {
+              const p = safeNum(q?.info?.current_price?.value);
+              const prev = safeNum(q?.info?.previous_close?.value);
+              if (q?.info?.symbol && p && p > 0) {
+                const code = q.info.symbol.split(".")[0];
+                liveQuoteMap.set(code, { price: p, prev: prev && prev > 0 ? prev : p });
+              }
+            }
+          }
+        } catch {}
+
+        // 第二階段：以溫和節流 (3 檔/批) 抓取完整 1 年即時 K 線進行 18 維深度推論
+        const WEB_BATCH_SIZE = 3;
+        for (let i = 0; i < stage2Entries.length; i += WEB_BATCH_SIZE) {
+          if (cancelRef.current) break;
+          const chunk = stage2Entries.slice(i, Math.min(i + WEB_BATCH_SIZE, stage2Entries.length));
+          const pct = 30 + Math.round(((i + chunk.length) / stage2Entries.length) * 68);
+          setProgress(pct);
+          setProgressMsg(`🔬 第二階段 18 維即時 K 線深度推論 ${i + 1}~${Math.min(i + chunk.length, stage2Entries.length)} / ${stage2Entries.length} 檔... (已精選 ${matchedStocks.length} 檔)`);
+
+          const chunkResults = await Promise.allSettled(
+            chunk.map(async (entry) => {
+              const q = liveQuoteMap.get(entry.key);
+              return await evaluateWithLiveOhlcv(entry.key, q?.price, q?.prev);
+            })
+          );
+
+          for (const res of chunkResults) {
+            if (res.status === "rejected") {
+              runningAudit.evaluated++;
+              runningAudit.dataFetchError++;
+              continue;
+            }
+            recordEvaluatedStock(res.value.aiResult, res.value.info, res.value.ohlcvMissing);
+          }
+          updateAuditProgress();
+          if (i + WEB_BATCH_SIZE < stage2Entries.length && !cancelRef.current) {
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        }
+      } else {
+        // ─── Tauri 桌面版 (原生 Rust 併發無代理限流) 或小型市場 (≤40 檔) 完整全掃 ───
+        const BATCH_SIZE = isTauri() ? 8 : 4;
+        for (let i = 0; i < total; i += BATCH_SIZE) {
+          if (cancelRef.current) break;
+
+          const chunkKeys = targetKeys.slice(i, Math.min(i + BATCH_SIZE, total));
+          const currentProgress = Math.round(((i + chunkKeys.length) / total) * 100);
+          
+          setProgress(currentProgress);
+          setProgressMsg(`正在進行 18 維多因子即時推論 ${i + 1}~${Math.min(i + BATCH_SIZE, total)} / ${total} 檔... (已精選 ${matchedStocks.length} 檔)`);
+
+          const chunkResults = await Promise.allSettled(
+            chunkKeys.map((key) => evaluateWithLiveOhlcv(key))
+          );
+
+          for (const res of chunkResults) {
+            if (res.status === "rejected") {
+              runningAudit.evaluated++;
+              runningAudit.dataFetchError++;
+              continue;
+            }
+            recordEvaluatedStock(res.value.aiResult, res.value.info, res.value.ohlcvMissing);
+          }
+
+          updateAuditProgress();
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
 
       runningAudit.skipped = runningAudit.universe - runningAudit.evaluated;

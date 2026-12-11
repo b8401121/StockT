@@ -224,6 +224,9 @@ export function evaluateAIAlpha(
   // ═══════════════════════════════════════════════════════════════════════════
   let closes = ohlcv?.close || [];
   let volumes = ohlcv?.volume || [];
+  const latestBarClose = closes.length > 0 && closes[closes.length - 1] > 0 ? closes[closes.length - 1] : 0;
+  // 均線乖離率一律對齊最新 K 線收盤價，避免靜態舊收盤價與即時均線錯位
+  const maRefP = latestBarClose > 0 ? latestBarClose : curP;
   const latestKDate = ohlcv?.timestamp && ohlcv.timestamp.length > 0
     ? new Date(ohlcv.timestamp[ohlcv.timestamp.length - 1] * 1000).toISOString().slice(0, 10)
     : "最新交易日";
@@ -352,8 +355,8 @@ export function evaluateAIAlpha(
 
   // 1.4 MA20 Bias (月線乖離率)
   const ma20 = calcSMA(closes, 20);
-  if (ma20 !== null && curP > 0) {
-    const bias20 = ((curP - ma20) / ma20) * 100;
+  if (ma20 !== null && maRefP > 0) {
+    const bias20 = ((maRefP - ma20) / ma20) * 100;
     const score = bias20 >= 0 && bias20 <= 6 ? 2.0 : bias20 > 6 ? 1.0 : bias20 >= -4 ? -0.5 : -2.0;
     factors.push({
       name: "MA20",
@@ -386,8 +389,8 @@ export function evaluateAIAlpha(
 
   // 1.5 MA60 Bias (季線乖離率)
   const ma60 = calcSMA(closes, 60);
-  if (ma60 !== null && curP > 0) {
-    const bias60 = ((curP - ma60) / ma60) * 100;
+  if (ma60 !== null && maRefP > 0) {
+    const bias60 = ((maRefP - ma60) / ma60) * 100;
     const score = bias60 >= 0 ? 1.8 : bias60 >= -5 ? -0.5 : -2.0;
     factors.push({
       name: "MA60",
@@ -420,8 +423,8 @@ export function evaluateAIAlpha(
 
   // 1.6 MA120 Bias (半年線位階)
   const ma120 = calcSMA(closes, 120);
-  if (ma120 !== null && curP > 0) {
-    const bias120 = ((curP - ma120) / ma120) * 100;
+  if (ma120 !== null && maRefP > 0) {
+    const bias120 = ((maRefP - ma120) / ma120) * 100;
     const score = bias120 >= 0 ? 1.5 : -1.5;
     factors.push({
       name: "MA120",
@@ -454,8 +457,8 @@ export function evaluateAIAlpha(
 
   // 1.7 MA240 Bias (年線牛熊分水嶺)
   const ma240 = calcSMA(closes, 240);
-  if (ma240 !== null && curP > 0) {
-    const bias240 = ((curP - ma240) / ma240) * 100;
+  if (ma240 !== null && maRefP > 0) {
+    const bias240 = ((maRefP - ma240) / ma240) * 100;
     const score = bias240 >= 0 ? 2.0 : -2.2;
     factors.push({
       name: "MA240",
@@ -956,24 +959,24 @@ export function evaluateAIAlpha(
   // ──────────────────────────────────────────────────────────────────────────
   // 4. ML Track (決策樹集成 & 特徵交互推論 - 嚴格 Null-Safe，無人工合成 Fallback)
   // ──────────────────────────────────────────────────────────────────────────
-  const currP = curP || 100;
+  const mlRefP = maRefP > 0 ? maRefP : 0;
 
   const mlResult = evaluateMLModel({
     momentum20: m20 !== null ? m20 / 100 : null,
     momentum60: m60 !== null ? m60 / 100 : null,
     momentum120: m120 !== null ? m120 / 100 : null,
-    ma20Bias: (currP && ma20) ? (currP - ma20) / ma20 : null,
-    ma60Bias: (currP && ma60) ? (currP - ma60) / ma60 : null,
-    ma120Bias: (currP && ma120) ? (currP - ma120) / ma120 : null,
-    ma240Bias: (currP && ma240) ? (currP - ma240) / ma240 : null,
+    ma20Bias: (mlRefP > 0 && ma20) ? (mlRefP - ma20) / ma20 : null,
+    ma60Bias: (mlRefP > 0 && ma60) ? (mlRefP - ma60) / ma60 : null,
+    ma120Bias: (mlRefP > 0 && ma120) ? (mlRefP - ma120) / ma120 : null,
+    ma240Bias: (mlRefP > 0 && ma240) ? (mlRefP - ma240) / ma240 : null,
     volumeSurge: vRatio !== null ? vRatio : null,
     roe: roeVal,
     grossMargins: grossM,
     operatingMargins: operM,
     revenueGrowthYoY: revGrowth,
     debtToEquity: debtVal,
-    currentRatio: currRatio,
-    freeCashFlow: fcfVal,
+    currentRatio: currRatio !== null ? (currRatio > 10 ? currRatio : currRatio * 100) : null,
+    freeCashFlow: fcfVal !== null ? fcfVal / 1e8 : null,
     pe: peVal,
     pb: pbVal,
     dividendYield: dyVal,
