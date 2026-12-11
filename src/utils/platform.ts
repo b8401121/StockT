@@ -219,7 +219,75 @@ function getDeterministicFundamentals(coId: string, normSym: string, _curPrice: 
   };
 }
 
-// ─── 透過 FinMind 官方台股資料集抓取 100% 真實每日 K 線 (原生支援 CORS) ──────────────────────
+// ─── Web CORS JSON 通用解析與代理抓取器 (支援 r.jina.ai Markdown 包裝自動解包) ───
+function parseProxyJson(rawText: string): any {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  try {
+    const direct = JSON.parse(trimmed);
+    if (direct && typeof direct.contents === "string") {
+      try { return JSON.parse(direct.contents); } catch {}
+    }
+    return direct;
+  } catch {}
+
+  const mdMarker = "Markdown Content:";
+  const mdIdx = trimmed.indexOf(mdMarker);
+  const body = mdIdx !== -1 ? trimmed.slice(mdIdx + mdMarker.length).trim() : trimmed;
+  try {
+    return JSON.parse(body);
+  } catch {}
+
+  const firstObj = body.indexOf("{");
+  const firstArr = body.indexOf("[");
+  let start = -1;
+  let endChar = "}";
+  if (firstObj !== -1 && (firstArr === -1 || firstObj < firstArr)) {
+    start = firstObj;
+    endChar = "}";
+  } else if (firstArr !== -1) {
+    start = firstArr;
+    endChar = "]";
+  }
+  if (start !== -1) {
+    const end = body.lastIndexOf(endChar);
+    if (end > start) {
+      try {
+        return JSON.parse(body.slice(start, end + 1));
+      } catch {}
+    }
+  }
+  return null;
+}
+
+async function fetchCorsJson(targetUrl: string, timeoutMs = 8500): Promise<any> {
+  const isBrowser = !isTauri();
+  const candidates = isBrowser
+    ? [
+        `https://r.jina.ai/${targetUrl}`,
+        targetUrl,
+      ]
+    : [targetUrl];
+
+  for (const u of candidates) {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(u, { signal: controller.signal });
+      clearTimeout(tid);
+      if (res.ok) {
+        const text = await res.text();
+        const parsed = parseProxyJson(text);
+        if (parsed != null) return parsed;
+      }
+    } catch {
+      clearTimeout(tid);
+    }
+  }
+  return null;
+}
+
+// ─── 透過 FinMind 官方台股資料集抓取 100% 真實每日 K 線 ──────────────────────
 async function fetchFinMindOhlcv(coId: string, range = "1y"): Promise<OhlcvData | null> {
   try {
     const rawId = coId.replace(/[^0-9]/g, "");
@@ -242,13 +310,8 @@ async function fetchFinMindOhlcv(coId: string, range = "1y"): Promise<OhlcvData 
     }
 
     const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=${encodeURIComponent(rawId)}&start_date=${startDate}`;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeoutId);
-
-    if (res.ok) {
-      const json = await res.json();
+    const json = await fetchCorsJson(url, 8000);
+    if (json) {
       const records = json?.data || [];
       if (Array.isArray(records) && records.length >= 1) {
         const timestamps: number[] = [];
@@ -338,88 +401,68 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
     prevClose = officialFund.open_price ? Number(officialFund.open_price) : (officialFund.change ? curPrice - Number(officialFund.change) : curPrice);
   }
 
-  // 1. 優先透過 Yahoo Finance (經由高速 corsproxy.io) 獲取完整即時歷史日 K 線
-  const isBrowser = !isTauri();
+  // 1. 優先透過 Yahoo Finance (支援 r.jina.ai 穩定 CORS 穿透與 JSON 解包) 獲取完整即時歷史日 K 線
   const candidateSymbols = [normSym];
   if (normSym.endsWith(".TW")) candidateSymbols.push(`${coId}.TWO`);
   else if (normSym.endsWith(".TWO")) candidateSymbols.push(`${coId}.TW`);
 
   for (const symCandidate of candidateSymbols) {
     if (ohlcvData) break;
-    const rawTarget = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symCandidate)}?range=${range}&interval=1d&includeAdjustedClose=true`;
-    const urls = isBrowser
-      ? [
-          `https://proxy.cors.sh/${rawTarget}`,
-          `https://corsproxy.io/?url=${encodeURIComponent(rawTarget)}`,
-          `https://corsproxy.org/?url=${encodeURIComponent(rawTarget)}`,
-          `https://r.jina.ai/http://${encodeURIComponent(rawTarget)}`,
-        ]
-      : [
-          rawTarget,
-          `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symCandidate)}?range=${range}&interval=1d&includeAdjustedClose=true`,
-        ];
+    const encSym = symCandidate.startsWith("^") ? "%5E" + symCandidate.slice(1) : encodeURIComponent(symCandidate);
+    const targetUrls = [
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encSym}?range=${range}&interval=1d&includeAdjustedClose=true`,
+      `https://query2.finance.yahoo.com/v8/finance/chart/${encSym}?range=${range}&interval=1d&includeAdjustedClose=true`,
+    ];
 
-    for (const u of urls) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3500);
-        const res = await fetch(u, { signal: controller.signal });
-        clearTimeout(timeoutId);
+    for (const rawTarget of targetUrls) {
+      const json = await fetchCorsJson(rawTarget, 8500);
+      const result = json?.chart?.result?.[0];
+      if (result && result.timestamp && result.timestamp.length > 0) {
+        const rawTs: number[] = result.timestamp || [];
+        const rawQuote = result.indicators?.quote?.[0] || {};
+        const rawOpen: (number | null)[] = rawQuote.open || [];
+        const rawHigh: (number | null)[] = rawQuote.high || [];
+        const rawLow: (number | null)[] = rawQuote.low || [];
+        const rawClose: (number | null)[] = rawQuote.close || [];
+        const rawVol: (number | null)[] = rawQuote.volume || [];
 
-        if (res.ok) {
-          let json: any = await res.json();
-          if (json && json.contents) {
-            try { json = JSON.parse(json.contents); } catch {}
-          }
-          const result = json?.chart?.result?.[0];
-          if (result && result.timestamp && result.timestamp.length > 0) {
-            const rawTs: number[] = result.timestamp || [];
-            const rawQuote = result.indicators?.quote?.[0] || {};
-            const rawOpen: (number | null)[] = rawQuote.open || [];
-            const rawHigh: (number | null)[] = rawQuote.high || [];
-            const rawLow: (number | null)[] = rawQuote.low || [];
-            const rawClose: (number | null)[] = rawQuote.close || [];
-            const rawVol: (number | null)[] = rawQuote.volume || [];
+        const timestamps: number[] = [];
+        const opens: number[] = [];
+        const highs: number[] = [];
+        const lows: number[] = [];
+        const closes: number[] = [];
+        const volumes: number[] = [];
 
-            const timestamps: number[] = [];
-            const opens: number[] = [];
-            const highs: number[] = [];
-            const lows: number[] = [];
-            const closes: number[] = [];
-            const volumes: number[] = [];
-
-            for (let i = 0; i < rawTs.length; i++) {
-              const c = rawClose[i];
-              if (c !== null && c !== undefined && !isNaN(c) && c > 0) {
-                timestamps.push(rawTs[i]);
-                opens.push(rawOpen[i] ?? c);
-                highs.push(rawHigh[i] ?? c);
-                lows.push(rawLow[i] ?? c);
-                closes.push(c);
-                volumes.push(rawVol[i] ?? 0);
-              }
-            }
-
-            if (closes.length >= 1) {
-              const meta = result.meta || {};
-              curPrice = meta.regularMarketPrice ?? closes[closes.length - 1];
-              prevClose = meta.chartPreviousClose ?? meta.previousClose ?? (closes.length > 1 ? closes[closes.length - 2] : curPrice);
-              const zhName = getChineseStockName(symCandidate) || getChineseStockName(coId);
-              stockName = zhName || meta.longName || meta.shortName || symbol;
-              normSym = symCandidate;
-              ohlcvData = {
-                timestamp: timestamps,
-                open: opens,
-                high: highs,
-                low: lows,
-                close: closes,
-                volume: volumes,
-              };
-              break;
-            }
+        for (let i = 0; i < rawTs.length; i++) {
+          const c = rawClose[i];
+          if (c !== null && c !== undefined && !isNaN(c) && c > 0) {
+            timestamps.push(rawTs[i]);
+            opens.push(rawOpen[i] ?? c);
+            highs.push(rawHigh[i] ?? c);
+            lows.push(rawLow[i] ?? c);
+            closes.push(c);
+            volumes.push(rawVol[i] ?? 0);
           }
         }
-      } catch {}
+
+        if (closes.length >= 1) {
+          const meta = result.meta || {};
+          curPrice = meta.regularMarketPrice ?? closes[closes.length - 1];
+          prevClose = meta.chartPreviousClose ?? meta.previousClose ?? (closes.length > 1 ? closes[closes.length - 2] : curPrice);
+          const zhName = getChineseStockName(symCandidate) || getChineseStockName(coId);
+          stockName = zhName || meta.longName || meta.shortName || symbol;
+          normSym = symCandidate;
+          ohlcvData = {
+            timestamp: timestamps,
+            open: opens,
+            high: highs,
+            low: lows,
+            close: closes,
+            volume: volumes,
+          };
+          break;
+        }
+      }
     }
   }
 
@@ -469,43 +512,31 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
   let marketCap: number | null = seedFund.marketCap;
   let summary = seedFund.summary;
 
-  // 嘗試透過 Proxy 抓取 Yahoo quoteSummary 即時數據 (若成功則覆蓋為即時數據)
+  // 嘗試透過 CORS 代理抓取 Yahoo quoteSummary 即時數據 (若成功則覆蓋為即時數據)
   let yahooLive = false;
   try {
-    const isBrowser = !isTauri();
     const sumTarget = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(normSym)}?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile`;
-    const sumUrl = isBrowser
-      ? `https://corsproxy.io/?url=${encodeURIComponent(sumTarget)}`
-      : sumTarget;
+    const json = await fetchCorsJson(sumTarget, 5000);
+    const qs = json?.quoteSummary?.result?.[0];
+    if (qs) {
+      const fd = qs.financialData || {};
+      const ks = qs.defaultKeyStatistics || {};
+      const sd = qs.summaryDetail || {};
+      const ap = qs.assetProfile || {};
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(sumUrl, { signal: controller.signal });
-    clearTimeout(timeoutId);
-
-    if (res.ok) {
-      const json = await res.json();
-      const qs = json?.quoteSummary?.result?.[0];
-      if (qs) {
-        const fd = qs.financialData || {};
-        const ks = qs.defaultKeyStatistics || {};
-        const sd = qs.summaryDetail || {};
-        const ap = qs.assetProfile || {};
-
-        if (fd.revenueGrowth?.raw != null) revGrowth = fd.revenueGrowth.raw;
-        if (fd.earningsGrowth?.raw != null) earnGrowth = fd.earningsGrowth.raw;
-        if (fd.returnOnEquity?.raw != null) roe = fd.returnOnEquity.raw;
-        if (fd.grossMargins?.raw != null) gm = fd.grossMargins.raw;
-        if (fd.profitMargins?.raw != null) nm = fd.profitMargins.raw;
-        if (fd.debtToEquity?.raw != null) de = fd.debtToEquity.raw;
-        if (fd.currentRatio?.raw != null) cr = fd.currentRatio.raw;
-        if (fd.freeCashflow?.raw != null) fcf = fd.freeCashflow.raw;
-        if (ks.trailingPE?.raw != null || sd.trailingPE?.raw != null) pe = ks.trailingPE?.raw || sd.trailingPE?.raw;
-        if (ks.priceToBook?.raw != null) pb = ks.priceToBook.raw;
-        if (sd.dividendYield?.raw != null) dy = sd.dividendYield.raw;
-        if (ap.longBusinessSummary) summary = ap.longBusinessSummary;
-        yahooLive = true;
-      }
+      if (fd.revenueGrowth?.raw != null) revGrowth = fd.revenueGrowth.raw;
+      if (fd.earningsGrowth?.raw != null) earnGrowth = fd.earningsGrowth.raw;
+      if (fd.returnOnEquity?.raw != null) roe = fd.returnOnEquity.raw;
+      if (fd.grossMargins?.raw != null) gm = fd.grossMargins.raw;
+      if (fd.profitMargins?.raw != null) nm = fd.profitMargins.raw;
+      if (fd.debtToEquity?.raw != null) de = fd.debtToEquity.raw;
+      if (fd.currentRatio?.raw != null) cr = fd.currentRatio.raw;
+      if (fd.freeCashflow?.raw != null) fcf = fd.freeCashflow.raw;
+      if (ks.trailingPE?.raw != null || sd.trailingPE?.raw != null) pe = ks.trailingPE?.raw || sd.trailingPE?.raw;
+      if (ks.priceToBook?.raw != null) pb = ks.priceToBook.raw;
+      if (sd.dividendYield?.raw != null) dy = sd.dividendYield.raw;
+      if (ap.longBusinessSummary) summary = ap.longBusinessSummary;
+      yahooLive = true;
     }
   } catch {}
 
@@ -771,34 +802,29 @@ async function refreshLiveMarketQuotes(): Promise<void> {
   lastLiveQuoteFetchTime = Date.now();
 
   try {
-    const isBrowser = !isTauri();
     const twseUrl = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL";
     const tpexUrl = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes";
 
     const fetchTwse = async () => {
       try {
-        const u = isBrowser ? `https://corsproxy.io/?url=${encodeURIComponent(twseUrl)}` : twseUrl;
-        const res = await fetch(u, { signal: AbortSignal.timeout(4000) });
-        if (res.ok) {
-          const items = await res.json();
-          if (Array.isArray(items)) {
-            for (const it of items) {
-              const code = it.Code;
-              if (code && FUND_MAP[code]) {
-                const closeP = parseFloat(String(it.ClosingPrice).replace(/,/g, ""));
-                const openP = parseFloat(String(it.OpeningPrice).replace(/,/g, ""));
-                const highP = parseFloat(String(it.HighestPrice).replace(/,/g, ""));
-                const lowP = parseFloat(String(it.LowestPrice).replace(/,/g, ""));
-                const changeP = parseFloat(String(it.Change).replace(/,/g, ""));
-                const vol = parseInt(String(it.TradeVolume).replace(/,/g, ""), 10);
-                if (closeP > 0) {
-                  FUND_MAP[code].close_price = closeP;
-                  FUND_MAP[code].open_price = openP > 0 ? openP : closeP;
-                  FUND_MAP[code].high_price = highP > 0 ? highP : closeP;
-                  FUND_MAP[code].low_price = lowP > 0 ? lowP : closeP;
-                  FUND_MAP[code].change = changeP;
-                  FUND_MAP[code].volume = vol;
-                }
+        const items = await fetchCorsJson(twseUrl, 7000);
+        if (Array.isArray(items)) {
+          for (const it of items) {
+            const code = it.Code;
+            if (code && FUND_MAP[code]) {
+              const closeP = parseFloat(String(it.ClosingPrice).replace(/,/g, ""));
+              const openP = parseFloat(String(it.OpeningPrice).replace(/,/g, ""));
+              const highP = parseFloat(String(it.HighestPrice).replace(/,/g, ""));
+              const lowP = parseFloat(String(it.LowestPrice).replace(/,/g, ""));
+              const changeP = parseFloat(String(it.Change).replace(/,/g, ""));
+              const vol = parseInt(String(it.TradeVolume).replace(/,/g, ""), 10);
+              if (closeP > 0) {
+                FUND_MAP[code].close_price = closeP;
+                FUND_MAP[code].open_price = openP > 0 ? openP : closeP;
+                FUND_MAP[code].high_price = highP > 0 ? highP : closeP;
+                FUND_MAP[code].low_price = lowP > 0 ? lowP : closeP;
+                FUND_MAP[code].change = changeP;
+                FUND_MAP[code].volume = vol;
               }
             }
           }
@@ -808,28 +834,24 @@ async function refreshLiveMarketQuotes(): Promise<void> {
 
     const fetchTpex = async () => {
       try {
-        const u = isBrowser ? `https://corsproxy.io/?url=${encodeURIComponent(tpexUrl)}` : tpexUrl;
-        const res = await fetch(u, { signal: AbortSignal.timeout(4000) });
-        if (res.ok) {
-          const items = await res.json();
-          if (Array.isArray(items)) {
-            for (const it of items) {
-              const code = it.SecuritiesCompanyCode;
-              if (code && FUND_MAP[code]) {
-                const closeP = parseFloat(String(it.Close).replace(/,/g, ""));
-                const openP = parseFloat(String(it.Open).replace(/,/g, ""));
-                const highP = parseFloat(String(it.High).replace(/,/g, ""));
-                const lowP = parseFloat(String(it.Low).replace(/,/g, ""));
-                const changeP = parseFloat(String(it.Change).replace(/,/g, ""));
-                const vol = parseInt(String(it.TradingShares).replace(/,/g, ""), 10);
-                if (closeP > 0) {
-                  FUND_MAP[code].close_price = closeP;
-                  FUND_MAP[code].open_price = openP > 0 ? openP : closeP;
-                  FUND_MAP[code].high_price = highP > 0 ? highP : closeP;
-                  FUND_MAP[code].low_price = lowP > 0 ? lowP : closeP;
-                  FUND_MAP[code].change = changeP;
-                  FUND_MAP[code].volume = vol;
-                }
+        const items = await fetchCorsJson(tpexUrl, 7000);
+        if (Array.isArray(items)) {
+          for (const it of items) {
+            const code = it.SecuritiesCompanyCode;
+            if (code && FUND_MAP[code]) {
+              const closeP = parseFloat(String(it.Close).replace(/,/g, ""));
+              const openP = parseFloat(String(it.Open).replace(/,/g, ""));
+              const highP = parseFloat(String(it.High).replace(/,/g, ""));
+              const lowP = parseFloat(String(it.Low).replace(/,/g, ""));
+              const changeP = parseFloat(String(it.Change).replace(/,/g, ""));
+              const vol = parseInt(String(it.TradingShares).replace(/,/g, ""), 10);
+              if (closeP > 0) {
+                FUND_MAP[code].close_price = closeP;
+                FUND_MAP[code].open_price = openP > 0 ? openP : closeP;
+                FUND_MAP[code].high_price = highP > 0 ? highP : closeP;
+                FUND_MAP[code].low_price = lowP > 0 ? lowP : closeP;
+                FUND_MAP[code].change = changeP;
+                FUND_MAP[code].volume = vol;
               }
             }
           }
@@ -947,20 +969,9 @@ async function refreshLiveMarketQuotes(): Promise<void> {
           const baseUrl = "https://api.finmindtrade.com/api/v4/data";
           const startDate = "2022-01-01";
           const fetchDs = async (ds: string) => {
-            const controller = new AbortController();
-            const tid = setTimeout(() => controller.abort(), 7000);
-            try {
-              const r = await fetch(`${baseUrl}?dataset=${ds}&data_id=${encodeURIComponent(numId)}&start_date=${startDate}`, {
-                signal: controller.signal,
-              });
-              clearTimeout(tid);
-              if (!r.ok) return [];
-              const j = await r.json();
-              return Array.isArray(j?.data) ? j.data : [];
-            } catch {
-              clearTimeout(tid);
-              return [];
-            }
+            const url = `${baseUrl}?dataset=${ds}&data_id=${encodeURIComponent(numId)}&start_date=${startDate}`;
+            const j = await fetchCorsJson(url, 8500);
+            return Array.isArray(j?.data) ? j.data : [];
           };
 
           const [incRows, balRows, cfRows] = await Promise.all([

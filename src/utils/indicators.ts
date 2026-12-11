@@ -67,6 +67,7 @@ export function calcEMA(data: number[], period: number): number[] {
 
 export function calcRSI(close: number[], period = 14): number[] {
   const result = new Array(close.length).fill(NaN);
+  if (close.length <= period) return result;
   let avgGain = 0;
   let avgLoss = 0;
 

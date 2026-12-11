@@ -215,8 +215,7 @@ async function fetchSingleIndexQuote(meta: MarketIndexMeta): Promise<MarketIndex
     const encSym = symbol.startsWith("^") ? "%5E" + symbol.slice(1) : symbol;
     const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encSym}?range=1mo&interval=1d`;
     const proxyUrls = [
-      `https://corsproxy.org/?url=${encodeURIComponent(targetUrl)}`,
-      `https://r.jina.ai/http://query1.finance.yahoo.com/v8/finance/chart/${encSym}?range=1mo&interval=1d`,
+      `https://r.jina.ai/https://query1.finance.yahoo.com/v8/finance/chart/${encSym}?range=1mo&interval=1d`,
       targetUrl,
     ];
 
