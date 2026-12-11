@@ -84,35 +84,100 @@ fn now_utc() -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, mon, day, hh, mm, ss)
 }
 
-// ─── 台股代號中文名稱對照表 ───────────────────────────────────────────────────
+// ─── 台股代號中文名稱與市場後綴動態字典 ───────────────────────────────────────
+
+struct TwStockDict {
+    name_map: HashMap<String, String>,
+    code_to_symbol: HashMap<String, String>,
+}
+
+fn populate_dict_from_json(dict: &mut TwStockDict, val: &Value) {
+    if let Some(arr) = val.as_array() {
+        for item in arr {
+            let sym_opt = item.get("symbol").and_then(|v| v.as_str());
+            let name_opt = item.get("name").and_then(|v| v.as_str());
+            if let (Some(sym), Some(name)) = (sym_opt, name_opt) {
+                let sym_up = sym.trim().to_uppercase();
+                let pure = sym_up.split('.').next().unwrap_or(&sym_up).to_string();
+                let name_clean = name.trim().to_string();
+                dict.name_map.insert(sym_up.clone(), name_clean.clone());
+                if !pure.is_empty() {
+                    dict.name_map.entry(pure.clone()).or_insert(name_clean);
+                    dict.code_to_symbol.entry(pure).or_insert(sym_up);
+                }
+            }
+        }
+    }
+}
+
+fn stock_dict_lock() -> &'static std::sync::RwLock<TwStockDict> {
+    static STOCK_DICT: OnceLock<std::sync::RwLock<TwStockDict>> = OnceLock::new();
+    STOCK_DICT.get_or_init(|| {
+        let mut dict = TwStockDict {
+            name_map: HashMap::new(),
+            code_to_symbol: HashMap::new(),
+        };
+        if let Ok(default_val) = serde_json::from_str::<Value>(include_str!("../assets/taiwan_stocks.json")) {
+            populate_dict_from_json(&mut dict, &default_val);
+        }
+        std::sync::RwLock::new(dict)
+    })
+}
+
+fn refresh_stock_dict(val: &Value) {
+    if let Ok(mut guard) = stock_dict_lock().write() {
+        populate_dict_from_json(&mut guard, val);
+    }
+}
 
 fn get_chinese_stock_name(symbol: &str) -> Option<String> {
-    static CHINESE_NAMES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    let map = CHINESE_NAMES.get_or_init(|| {
-        let mut m = HashMap::new();
-        m.insert("2330.TW", "台積電");
-        m.insert("2317.TW", "鴻海");
-        m.insert("2454.TW", "聯發科");
-        m.insert("2308.TW", "台達電");
-        m.insert("2382.TW", "廣達");
-        m.insert("2881.TW", "富邦金");
-        m.insert("2882.TW", "國泰金");
-        m.insert("2412.TW", "中華電");
-        m.insert("6505.TW", "台塑化");
-        m.insert("1301.TW", "台塑");
-        m.insert("1303.TW", "南亞");
-        m.insert("2002.TW", "中鋼");
-        m.insert("2891.TW", "中信金");
-        m.insert("2886.TW", "兆豐金");
-        m.insert("3711.TW", "日月光投控");
-        m.insert("2357.TW", "華碩");
-        m.insert("3231.TW", "緯創");
-        m.insert("2379.TW", "瑞昱");
-        m.insert("3008.TW", "大立光");
-        m.insert("2327.TW", "國巨");
-        m
-    });
-    map.get(symbol).cloned().map(|s| s.to_string())
+    let clean = symbol.trim().to_uppercase();
+    let pure = clean.split('.').next().unwrap_or(&clean);
+    if let Ok(guard) = stock_dict_lock().read() {
+        if let Some(n) = guard.name_map.get(&clean) {
+            return Some(n.clone());
+        }
+        if let Some(n) = guard.name_map.get(pure) {
+            return Some(n.clone());
+        }
+    }
+    None
+}
+
+fn build_symbol_candidates(raw_symbol: &str) -> Vec<String> {
+    let trimmed = raw_symbol.trim();
+    if trimmed.starts_with('^') {
+        return vec![trimmed.to_string()];
+    }
+    let upper = trimmed.to_uppercase();
+    if !upper.contains('.') && upper.len() >= 4 && upper.len() <= 6 && upper.chars().any(|c| c.is_ascii_digit()) {
+        let primary = stock_dict_lock()
+            .read()
+            .ok()
+            .and_then(|g| g.code_to_symbol.get(&upper).cloned())
+            .unwrap_or_else(|| format!("{}.TW", upper));
+        let alt = if primary.ends_with(".TW") {
+            format!("{}.TWO", upper)
+        } else {
+            format!("{}.TW", upper)
+        };
+        return vec![primary, alt];
+    }
+    if let Some(co_id) = upper.strip_suffix(".TW") {
+        let mut cands = vec![upper.clone(), format!("{}.TWO", co_id)];
+        if let Ok(g) = stock_dict_lock().read() {
+            if let Some(known) = g.code_to_symbol.get(co_id) {
+                if known != &cands[0] {
+                    cands.swap(0, 1);
+                }
+            }
+        }
+        return cands;
+    }
+    if let Some(co_id) = upper.strip_suffix(".TWO") {
+        return vec![upper.clone(), format!("{}.TW", co_id)];
+    }
+    vec![trimmed.to_string()]
 }
 
 // ─── 取得個股詳細財務報表 (損益表、資產負債表、現金流量表) ────────────────────
@@ -402,35 +467,48 @@ pub async fn fetch_detailed_fundamentals(symbol: String) -> Result<Value, String
 #[tauri::command]
 pub async fn fetch_stock_data(symbol: String, range: String) -> Result<StockData, String> {
     let client = make_client();
-    let clean_symbol = symbol.trim();
-    let encoded_sym = if clean_symbol.starts_with('^') {
-        format!("%5E{}", &clean_symbol[1..])
-    } else {
-        clean_symbol.to_string()
-    };
+    let candidates = build_symbol_candidates(&symbol);
 
-    // ① 抓取歷史K線
-    let chart_url = format!(
-        "https://query1.finance.yahoo.com/v8/finance/chart/{}?range={}&interval=1d&includeAdjustedClose=true",
-        encoded_sym, range
-    );
+    // ① 抓取歷史K線 (支援 .TW <-> .TWO 自動備援切換，涵蓋上市/上櫃/興櫃)
+    let mut active_symbol = candidates.first().cloned().unwrap_or_else(|| symbol.trim().to_string());
+    let mut chart_res_opt: Option<Value> = None;
+    let mut last_err = String::from("查無此股票資料或代號錯誤");
 
-    let chart_res = client
-        .get(&chart_url)
-        .send()
-        .await
-        .map_err(|e| format!("無法連線 Yahoo Finance: {}", e))?
-        .json::<Value>()
-        .await
-        .map_err(|e| format!("無法解析 Yahoo Finance K線 JSON: {}", e))?;
+    for cand in &candidates {
+        let encoded_sym = if cand.starts_with('^') {
+            format!("%5E{}", &cand[1..])
+        } else {
+            cand.clone()
+        };
+        let chart_url = format!(
+            "https://query1.finance.yahoo.com/v8/finance/chart/{}?range={}&interval=1d&includeAdjustedClose=true",
+            encoded_sym, range
+        );
 
-    let result = &chart_res["chart"]["result"][0];
-    if result.is_null() {
-        let err_msg = chart_res["chart"]["error"]["description"]
-            .as_str()
-            .unwrap_or("查無此股票資料或代號錯誤");
-        return Err(format!("Yahoo Finance 錯誤: {}", err_msg));
+        match client.get(&chart_url).send().await {
+            Ok(resp) => match resp.json::<Value>().await {
+                Ok(json) => {
+                    if !json["chart"]["result"][0].is_null() {
+                        active_symbol = cand.clone();
+                        chart_res_opt = Some(json);
+                        break;
+                    } else if let Some(desc) = json["chart"]["error"]["description"].as_str() {
+                        last_err = desc.to_string();
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("無法解析 Yahoo Finance K線 JSON: {}", e);
+                }
+            },
+            Err(e) => {
+                last_err = format!("無法連線 Yahoo Finance: {}", e);
+            }
+        }
     }
+
+    let chart_res = chart_res_opt.ok_or_else(|| format!("Yahoo Finance 錯誤: {}", last_err))?;
+    let result = &chart_res["chart"]["result"][0];
+    let symbol = active_symbol;
 
     let timestamps = extract_i64(&result["timestamp"]);
     let quote = &result["indicators"]["quote"][0];
@@ -777,65 +855,67 @@ pub async fn fetch_news(query: String) -> Result<Vec<NewsItem>, String> {
 // ─── 批次抓取股票報價 ─────────────────────────────────────────────────────────
 
 async fn fetch_single_stock_data_limited(client: &reqwest::Client, symbol: &str) -> Option<StockData> {
-    let clean_symbol = symbol.trim();
-    let encoded_sym = if clean_symbol.starts_with('^') {
-        format!("%5E{}", &clean_symbol[1..])
-    } else {
-        clean_symbol.to_string()
-    };
-    let url = format!(
-        "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1y&interval=1d",
-        encoded_sym
-    );
-    if let Ok(resp) = client.get(&url).send().await {
-        if let Ok(json) = resp.json::<Value>().await {
-            let result = &json["chart"]["result"][0];
-            if result.is_null() { return None; }
+    let candidates = build_symbol_candidates(symbol);
+    for cand in &candidates {
+        let encoded_sym = if cand.starts_with('^') {
+            format!("%5E{}", &cand[1..])
+        } else {
+            cand.clone()
+        };
+        let url = format!(
+            "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1y&interval=1d",
+            encoded_sym
+        );
+        if let Ok(resp) = client.get(&url).send().await {
+            if let Ok(json) = resp.json::<Value>().await {
+                let result = &json["chart"]["result"][0];
+                if result.is_null() { continue; }
 
-            let timestamps = extract_i64(&result["timestamp"]);
-            let quote = &result["indicators"]["quote"][0];
-            let opens = extract_f64(&quote["open"]);
-            let highs = extract_f64(&quote["high"]);
-            let lows = extract_f64(&quote["low"]);
-            let closes = extract_f64(&quote["close"]);
-            let volumes = extract_f64(&quote["volume"]);
-            let meta = &result["meta"];
-            let current_price = meta["regularMarketPrice"].as_f64();
-            let mut long_name = meta.get("longName")
-                .and_then(|v| v.as_str())
-                .or_else(|| meta.get("shortName").and_then(|v| v.as_str()))
-                .unwrap_or(symbol)
-                .to_string();
+                let timestamps = extract_i64(&result["timestamp"]);
+                let quote = &result["indicators"]["quote"][0];
+                let opens = extract_f64(&quote["open"]);
+                let highs = extract_f64(&quote["high"]);
+                let lows = extract_f64(&quote["low"]);
+                let closes = extract_f64(&quote["close"]);
+                let volumes = extract_f64(&quote["volume"]);
+                let meta = &result["meta"];
+                let current_price = meta["regularMarketPrice"].as_f64();
+                let mut long_name = meta.get("longName")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| meta.get("shortName").and_then(|v| v.as_str()))
+                    .unwrap_or(cand)
+                    .to_string();
 
-            if let Some(zh_name) = get_chinese_stock_name(symbol) {
-                long_name = zh_name;
+                if let Some(zh_name) = get_chinese_stock_name(cand) {
+                    long_name = zh_name;
+                }
+                let prev = meta["chartPreviousClose"].as_f64();
+
+                let ohlcv = OhlcvData {
+                    timestamp: timestamps,
+                    open: opens,
+                    high: highs,
+                    low: lows,
+                    close: closes,
+                    volume: volumes,
+                };
+
+                let info = StockInfo {
+                    symbol: cand.clone(),
+                    name: long_name,
+                    sector: None,
+                    industry: None,
+                    current_price:      current_price.map(|v| MetricF64::yahoo(v, &now_utc())),
+                    previous_close:     prev.map(|v| MetricF64::yahoo(v, &now_utc())),
+                    pe: None, forward_pe: None, pb: None, dividend_yield: None, eps: None,
+                    roe: None, gross_margins: None, operating_margins: None, profit_margins: None,
+                    revenue_growth: None, earnings_growth: None, current_ratio: None, quick_ratio: None,
+                    debt_to_equity: None, free_cashflow: None, operating_cashflow: None,
+                    net_income: None, market_cap: None, long_business_summary: None,
+                };
+
+                return Some(StockData { ohlcv, info });
             }
-            let prev = meta["chartPreviousClose"].as_f64();
-
-            let ohlcv = OhlcvData {
-                timestamp: timestamps,
-                open: opens,
-                high: highs,
-                low: lows,
-                close: closes,
-                volume: volumes,
-            };
-
-            let info = StockInfo {
-                symbol: symbol.to_string(),
-                name: long_name,
-                sector: None,
-                industry: None,
-                current_price:      current_price.map(|v| MetricF64::yahoo(v, &now_utc())),
-                previous_close:     prev.map(|v| MetricF64::yahoo(v, &now_utc())),
-                pe: None, forward_pe: None, pb: None, dividend_yield: None, eps: None,
-                roe: None, gross_margins: None, operating_margins: None, profit_margins: None,
-                revenue_growth: None, earnings_growth: None, current_ratio: None, quick_ratio: None,
-                debt_to_equity: None, free_cashflow: None, operating_cashflow: None,
-                net_income: None, market_cap: None, long_business_summary: None,
-            };
-
-            return Some(StockData { ohlcv, info });
         }
     }
     None
@@ -1006,21 +1086,45 @@ pub async fn fetch_market_overview() -> Result<Vec<MarketOverviewItem>, String> 
 #[tauri::command]
 pub async fn get_stock_list(app: tauri::AppHandle) -> Result<Value, String> {
     use tauri::Manager;
+    let default_stocks: Value = serde_json::from_str(include_str!("../assets/taiwan_stocks.json"))
+        .map_err(|e| format!("解析內建股票資料庫失敗: {}", e))?;
+
     let local_path = app.path().app_data_dir()
         .map(|p| p.join("taiwan_stocks.json"))
         .map_err(|e| e.to_string())?;
 
     if local_path.exists() {
         if let Ok(content) = std::fs::read_to_string(&local_path) {
-            if let Ok(json) = serde_json::from_str::<Value>(&content) {
-                return Ok(json);
+            if let Ok(local_json) = serde_json::from_str::<Value>(&content) {
+                if let (Some(local_arr), Some(def_arr)) = (local_json.as_array(), default_stocks.as_array()) {
+                    let mut seen_codes = std::collections::HashSet::new();
+                    let mut merged = Vec::with_capacity(local_arr.len().max(def_arr.len()));
+                    for item in local_arr {
+                        if let Some(sym) = item.get("symbol").and_then(|v| v.as_str()) {
+                            let code = sym.split('.').next().unwrap_or(sym).to_uppercase();
+                            if seen_codes.insert(code) {
+                                merged.push(item.clone());
+                            }
+                        }
+                    }
+                    // 補齊內建清單中新增的興櫃/ETF/新股，避免舊版快取漏失
+                    for item in def_arr {
+                        if let Some(sym) = item.get("symbol").and_then(|v| v.as_str()) {
+                            let code = sym.split('.').next().unwrap_or(sym).to_uppercase();
+                            if seen_codes.insert(code) {
+                                merged.push(item.clone());
+                            }
+                        }
+                    }
+                    let merged_val = Value::Array(merged);
+                    refresh_stock_dict(&merged_val);
+                    return Ok(merged_val);
+                }
             }
         }
     }
 
-    // 回退到嵌入的預設清單
-    let default_stocks: Value = serde_json::from_str(include_str!("../assets/taiwan_stocks.json"))
-        .map_err(|e| format!("解析內建股票資料庫失敗: {}", e))?;
+    refresh_stock_dict(&default_stocks);
     Ok(default_stocks)
 }
 
@@ -1036,10 +1140,47 @@ fn clean_html(input: &str) -> String {
             output.push(c);
         }
     }
-    output
+    output.replace("&nbsp;", " ")
 }
 
-fn parse_isin_html(html: &str, suffix: &str) -> Vec<Value> {
+fn is_valid_equity_or_etf(code: &str, tr_part: &str) -> bool {
+    if code.len() < 4 || code.len() > 6 {
+        return false;
+    }
+    if !code.chars().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase()) {
+        return false;
+    }
+    // 排除認購/認售權證與牛熊證 (ISO 10962 CFI code 以 RW 開頭)
+    if tr_part.contains(">RW") {
+        return false;
+    }
+    // 1) 4 碼普通股 (上市/上櫃/興櫃，例如 2330, 6419, 7876) 或 4 碼 ETF (0050, 0056)
+    if code.len() == 4 && code.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // 2) 特別股 (4 碼數字 + 1 碼英文字母，例如 2881A, 2882B)
+    if code.len() == 5
+        && code[..4].chars().all(|c| c.is_ascii_digit())
+        && code[4..].chars().all(|c| c.is_ascii_uppercase())
+    {
+        return true;
+    }
+    // 3) ETF / 債券 ETF / 槓桿反向 ETF (00 開頭，例如 00878, 006208, 00679B, 00631L)
+    if code.starts_with("00") {
+        return true;
+    }
+    // 4) ETN (02 開頭 6 碼)
+    if code.starts_with("02") && code.len() == 6 {
+        return true;
+    }
+    // 5) TDR 臺灣存託憑證 (91 開頭純數字)
+    if code.starts_with("91") && code.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    false
+}
+
+fn parse_isin_html(html: &str, suffix: &str, market_label: &str) -> Vec<Value> {
     let mut stocks = Vec::new();
     for tr_part in html.split("<tr") {
         if tr_part.is_empty() {
@@ -1053,16 +1194,19 @@ fn parse_isin_html(html: &str, suffix: &str) -> Vec<Value> {
                     let text = &td_inner_part[..td_end];
                     let cleaned = clean_html(text);
                     let cleaned_trimmed = cleaned.trim();
-                    let parts: Vec<&str> = cleaned_trimmed.split(|c| c == ' ' || c == '　').collect();
+                    let parts: Vec<&str> = cleaned_trimmed
+                        .split(|c| c == ' ' || c == '　' || c == '\t')
+                        .filter(|s| !s.is_empty())
+                        .collect();
                     if parts.len() >= 2 {
                         let code = parts[0].trim();
                         let name = parts[1..].join(" ").trim().to_string();
-                        if code.len() == 4 && code.chars().all(|c| c.is_ascii_digit()) {
+                        if is_valid_equity_or_etf(code, tr_part) {
                             let mut obj = serde_json::Map::new();
                             obj.insert("code".to_string(), Value::String(code.to_string()));
                             obj.insert("name".to_string(), Value::String(name));
                             obj.insert("symbol".to_string(), Value::String(format!("{}.{}", code, suffix)));
-                            obj.insert("market".to_string(), Value::String(if suffix == "TW" { "上市".to_string() } else { "上櫃".to_string() }));
+                            obj.insert("market".to_string(), Value::String(market_label.to_string()));
                             stocks.push(Value::Object(obj));
                         }
                     }
@@ -1078,34 +1222,54 @@ pub async fn update_stock_list(app: tauri::AppHandle) -> Result<Value, String> {
     use tauri::Manager;
     let client = make_client();
     
-    // 1. 下載上市清單 (Mode 2)
+    // 同步平行下載：1. 上市 (Mode 2)  2. 上櫃 (Mode 4)  3. 興櫃 (Mode 5，例如 7876 鼎晉生技)
     let url_twse = "https://isin.twse.com.tw/isin/C_public.jsp?strMode=2";
-    let resp_twse = client.get(url_twse).send().await
-        .map_err(|e| format!("取得上市清單失敗: {}", e))?;
-    let bytes_twse = resp_twse.bytes().await
-        .map_err(|e| format!("讀取上市清單失敗: {}", e))?;
-    
-    let (decoded_twse, _, _) = encoding_rs::BIG5.decode(&bytes_twse);
-    let twse_stocks = parse_isin_html(&decoded_twse, "TW");
-
-    // 2. 下載上櫃清單 (Mode 4)
     let url_tpex = "https://isin.twse.com.tw/isin/C_public.jsp?strMode=4";
-    let resp_tpex = client.get(url_tpex).send().await
-        .map_err(|e| format!("取得上櫃清單失敗: {}", e))?;
-    let bytes_tpex = resp_tpex.bytes().await
-        .map_err(|e| format!("讀取上櫃清單失敗: {}", e))?;
-    
-    let (decoded_tpex, _, _) = encoding_rs::BIG5.decode(&bytes_tpex);
-    let tpex_stocks = parse_isin_html(&decoded_tpex, "TWO");
+    let url_emg  = "https://isin.twse.com.tw/isin/C_public.jsp?strMode=5";
 
-    let mut all_stocks = twse_stocks;
-    all_stocks.extend(tpex_stocks);
+    let (res_twse, res_tpex, res_emg) = tokio::join!(
+        client.get(url_twse).send(),
+        client.get(url_tpex).send(),
+        client.get(url_emg).send()
+    );
+
+    let resp_twse = res_twse.map_err(|e| format!("取得上市清單失敗: {}", e))?;
+    let bytes_twse = resp_twse.bytes().await.map_err(|e| format!("讀取上市清單失敗: {}", e))?;
+    let (decoded_twse, _, _) = encoding_rs::BIG5.decode(&bytes_twse);
+    let twse_stocks = parse_isin_html(&decoded_twse, "TW", "上市");
+
+    let resp_tpex = res_tpex.map_err(|e| format!("取得上櫃清單失敗: {}", e))?;
+    let bytes_tpex = resp_tpex.bytes().await.map_err(|e| format!("讀取上櫃清單失敗: {}", e))?;
+    let (decoded_tpex, _, _) = encoding_rs::BIG5.decode(&bytes_tpex);
+    let tpex_stocks = parse_isin_html(&decoded_tpex, "TWO", "上櫃");
+
+    let mut emg_stocks = Vec::new();
+    if let Ok(resp_emg) = res_emg {
+        if let Ok(bytes_emg) = resp_emg.bytes().await {
+            let (decoded_emg, _, _) = encoding_rs::BIG5.decode(&bytes_emg);
+            emg_stocks = parse_isin_html(&decoded_emg, "TWO", "興櫃");
+        }
+    }
+
+    let mut seen_codes = std::collections::HashSet::new();
+    let mut all_stocks = Vec::with_capacity(twse_stocks.len() + tpex_stocks.len() + emg_stocks.len());
+    for list in [twse_stocks, tpex_stocks, emg_stocks] {
+        for item in list {
+            if let Some(code) = item.get("code").and_then(|v| v.as_str()) {
+                if seen_codes.insert(code.to_string()) {
+                    all_stocks.push(item);
+                }
+            }
+        }
+    }
 
     if all_stocks.is_empty() {
         return Err("下載失敗：未取得任何股票資料，請檢查網路連線。".to_string());
     }
 
+    let count = all_stocks.len();
     let final_json = Value::Array(all_stocks);
+    refresh_stock_dict(&final_json);
 
     let local_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&local_dir).map_err(|e| e.to_string())?;
@@ -1115,5 +1279,8 @@ pub async fn update_stock_list(app: tauri::AppHandle) -> Result<Value, String> {
         let _ = std::fs::write(&local_path, serialized);
     }
 
-    Ok(final_json)
+    Ok(serde_json::json!({
+        "status": "success",
+        "count": count
+    }))
 }

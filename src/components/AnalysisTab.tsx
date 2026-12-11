@@ -142,9 +142,16 @@ const fmtEquityRatio = (info?: StockInfoFull | null) => {
 
 function resolveSymbol(input: string): string {
   const q = input.trim().split(" ")[0].toUpperCase();
-  if (/^\d+$/.test(q)) {
-    const match = STOCK_DB.find((s) => s.symbol.split(".")[0] === q);
-    return match ? match.symbol : `${q}.TW`;
+  if (/^[0-9A-Z]{4,6}$/.test(q) && /\d/.test(q)) {
+    const match = STOCK_DB.find((s) => s.symbol.split(".")[0].toUpperCase() === q);
+    if (match) return match.symbol;
+    if (/^\d+$/.test(q)) {
+      const num = parseInt(q, 10);
+      if ((num >= 6000 && num <= 6899) || (num >= 7400 && num <= 7999) || (num >= 8000 && num <= 8499)) {
+        return `${q}.TWO`;
+      }
+      return `${q}.TW`;
+    }
   }
   if (q.includes(".")) return q;
   // 名稱搜尋
@@ -430,6 +437,9 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
       const exactMatch = stockDb.find(s => s.symbol.split(".")[0].toLowerCase() === v || s.symbol.toLowerCase() === v || s.name.toLowerCase() === v);
       if (exactMatch) {
         target = exactMatch.symbol;
+      } else if (/^\d{4}$/.test(v)) {
+        // 若輸入 4 碼純數字台股代號但尚未在本地清單中（例如當日新登錄興櫃/新上市股），直接交由後端 .TW / .TWO 自動雙向探測，避免誤配至 6 碼權證或 ETF
+        target = resolveSymbol(query);
       } else {
         const matches = stockDb.filter(
           (s) => s.name.toLowerCase().includes(v) || s.symbol.toLowerCase().includes(v) || s.symbol.split(".")[0].startsWith(v)

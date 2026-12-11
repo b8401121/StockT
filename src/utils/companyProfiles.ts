@@ -61,7 +61,7 @@ export function getCompanyBusinessSummary(coId: string, normSym: string, stockNa
     return `【${cleanName} (${normSym}) 主要營業項目】：海運貨櫃定期航線、散裝散貨運送、航空客貨運及海空綜合物流服務。`;
   }
 
-  if (cat.includes("生技") || (num >= 4100 && num <= 4199) || (num >= 6400 && num <= 6500 && cleanName.includes("生"))) {
+  if (cat.includes("生技") || cleanName.includes("生技") || cleanName.includes("醫") || cleanName.includes("藥") || (num >= 4100 && num <= 4199) || (num >= 6400 && num <= 6500 && cleanName.includes("生"))) {
     return `【${cleanName} (${normSym}) 主要營業項目】：新藥研發、學名藥製造、醫療器材開發及專業健康生技產品之生產與銷售。`;
   }
 

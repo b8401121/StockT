@@ -116,18 +116,23 @@ const DEFAULT_WATCHLIST_DATA: Record<string, Array<{ symbol: string; date: strin
 export interface StockEntry {
   symbol: string;
   name: string;
+  code?: string;
+  market?: string;
 }
 
 let cachedStockList: StockEntry[] = [];
 const STOCK_NAME_MAP = new Map<string, string>();
+const STOCK_CODE_TO_SYMBOL = new Map<string, string>();
 
 function registerStockEntries(list: StockEntry[]) {
   for (const item of list) {
     if (item.symbol && item.name) {
-      STOCK_NAME_MAP.set(item.symbol.toUpperCase(), item.name);
-      const pure = item.symbol.split(".")[0].toUpperCase();
+      const symUp = item.symbol.toUpperCase();
+      STOCK_NAME_MAP.set(symUp, item.name);
+      const pure = symUp.split(".")[0];
       if (!STOCK_NAME_MAP.has(pure) || item.symbol.length <= 8) {
         STOCK_NAME_MAP.set(pure, item.name);
+        STOCK_CODE_TO_SYMBOL.set(pure, symUp);
       }
     }
   }
@@ -180,27 +185,27 @@ function saveStoredWatchlistsIndex(lists: string[]) {
   }
 }
 
-// ─── 產生各別標的真實特徵的基本面財務比率 ──────────────────────────────────────
-function getDeterministicFundamentals(coId: string, normSym: string, curPrice: number, stockName: string) {
+// ─── 產生各別標的真實特徵的基本面財務比率 (Zero-Tolerance for Fake Fallbacks) ─────
+function getDeterministicFundamentals(coId: string, normSym: string, _curPrice: number, stockName: string) {
   const official = (FUND_MAP && FUND_MAP[coId]) ? FUND_MAP[coId] : null;
   const summary = getCompanyBusinessSummary(coId, normSym, stockName);
 
   if (official) {
-    const pe = official.pe != null ? Number(official.pe) : 18.5;
-    const pb = official.pb != null ? Number(official.pb) : 2.4;
-    const dy = official.dividend_yield != null ? Number(official.dividend_yield) : 0.035;
-    const roe = official.roe != null ? Number(official.roe) : 0.15;
-    const gm = official.gross_margins != null ? Number(official.gross_margins) : 0.35;
-    const opm = official.operating_margins != null ? Number(official.operating_margins) : (gm ? gm * 0.6 : 0.20);
-    const nm = official.profit_margins != null ? Number(official.profit_margins) : (gm ? gm * 0.4 : 0.12);
-    const revGrowth = official.revenue_growth != null ? Number(official.revenue_growth) : 0.12;
-    const earnGrowth = official.earnings_growth != null ? Number(official.earnings_growth) : 0.15;
-    const de = official.debt_to_equity != null ? Number(official.debt_to_equity) : 35.0;
-    const cr = official.current_ratio != null ? Number(official.current_ratio) : 2.1;
-    const fcf = official.free_cashflow != null ? Number(official.free_cashflow) : 500000000;
-    const opcf = official.operating_cashflow != null ? Number(official.operating_cashflow) : (fcf ? fcf * 1.5 : 1000000000);
-    const eps = official.eps != null ? Number(official.eps) : (curPrice > 0 && pe ? Number((curPrice / pe).toFixed(2)) : 5.0);
-    const marketCap = official.market_cap != null ? Number(official.market_cap) : (curPrice * 80000000);
+    const pe = official.pe != null ? Number(official.pe) : null;
+    const pb = official.pb != null ? Number(official.pb) : null;
+    const dy = official.dividend_yield != null ? Number(official.dividend_yield) : null;
+    const roe = official.roe != null ? Number(official.roe) : null;
+    const gm = official.gross_margins != null ? Number(official.gross_margins) : null;
+    const opm = official.operating_margins != null ? Number(official.operating_margins) : null;
+    const nm = official.profit_margins != null ? Number(official.profit_margins) : null;
+    const revGrowth = official.revenue_growth != null ? Number(official.revenue_growth) : null;
+    const earnGrowth = official.earnings_growth != null ? Number(official.earnings_growth) : null;
+    const de = official.debt_to_equity != null ? Number(official.debt_to_equity) : null;
+    const cr = official.current_ratio != null ? Number(official.current_ratio) : null;
+    const fcf = official.free_cashflow != null ? Number(official.free_cashflow) : null;
+    const opcf = official.operating_cashflow != null ? Number(official.operating_cashflow) : null;
+    const eps = official.eps != null ? Number(official.eps) : null;
+    const marketCap = official.market_cap != null ? Number(official.market_cap) : null;
 
     return {
       pe, pb, dy, roe, gm, opm, nm, revGrowth, earnGrowth, de, cr, fcf, opcf, eps, marketCap, summary
@@ -208,9 +213,9 @@ function getDeterministicFundamentals(coId: string, normSym: string, curPrice: n
   }
 
   return {
-    pe: 18.5, pb: 2.4, dy: 0.035, roe: 0.15, gm: 0.35, opm: 0.22, nm: 0.12,
-    revGrowth: 0.12, earnGrowth: 0.15, de: 35.0, cr: 2.1, fcf: 500000000,
-    opcf: 1000000000, eps: 5.0, marketCap: curPrice * 80000000, summary
+    pe: null, pb: null, dy: null, roe: null, gm: null, opm: null, nm: null,
+    revGrowth: null, earnGrowth: null, de: null, cr: null, fcf: null,
+    opcf: null, eps: null, marketCap: null, summary
   };
 }
 
@@ -245,7 +250,7 @@ async function fetchFinMindOhlcv(coId: string, range = "1y"): Promise<OhlcvData 
     if (res.ok) {
       const json = await res.json();
       const records = json?.data || [];
-      if (Array.isArray(records) && records.length >= 3) {
+      if (Array.isArray(records) && records.length >= 1) {
         const timestamps: number[] = [];
         const opens: number[] = [];
         const highs: number[] = [];
@@ -271,7 +276,7 @@ async function fetchFinMindOhlcv(coId: string, range = "1y"): Promise<OhlcvData 
           }
         }
 
-        if (closes.length >= 3) {
+        if (closes.length >= 1) {
           return {
             timestamp: timestamps,
             open: opens,
@@ -301,17 +306,23 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
   let normSym = symbol.trim().toUpperCase();
   const rawNum = normSym.split(".")[0];
   
-  // 只有當代碼為純數字的台股個股/ETF 時，才自動補後綴
-  if (!normSym.includes(".") && !normSym.startsWith("^") && /^\d+$/.test(rawNum)) {
-    const num = parseInt(rawNum, 10);
-    // 常見上櫃代碼區間自動補 .TWO，其餘補 .TW
-    if (
-      [3217, 3289, 3152, 3374, 3551, 3587, 3141, 4760, 6146, 6213, 6419, 6577, 8086, 8109, 8299].includes(num) ||
-      (num >= 6000 && num <= 6899) || (num >= 8000 && num <= 8499)
-    ) {
-      normSym = `${rawNum}.TWO`;
-    } else {
-      normSym = `${rawNum}.TW`;
+  // 確保字典已初始化，優先查表判斷上市(.TW) / 上櫃或興櫃(.TWO)
+  await initStockDict();
+  if (!normSym.includes(".") && !normSym.startsWith("^") && /^[0-9A-Z]{4,6}$/.test(rawNum) && /\d/.test(rawNum)) {
+    const knownSym = STOCK_CODE_TO_SYMBOL.get(rawNum);
+    if (knownSym) {
+      normSym = knownSym;
+    } else if (/^\d+$/.test(rawNum)) {
+      const num = parseInt(rawNum, 10);
+      // 常見上櫃/興櫃代碼區間自動補 .TWO，其餘補 .TW (後續亦有 .TW <-> .TWO 雙向自動備援)
+      if (
+        [3217, 3289, 3152, 3374, 3551, 3587, 3141, 4760, 6146, 6213, 6419, 6577, 7876, 8086, 8109, 8299].includes(num) ||
+        (num >= 6000 && num <= 6899) || (num >= 7400 && num <= 7999) || (num >= 8000 && num <= 8499)
+      ) {
+        normSym = `${rawNum}.TWO`;
+      } else {
+        normSym = `${rawNum}.TW`;
+      }
     }
   }
 
@@ -389,7 +400,7 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
               }
             }
 
-            if (closes.length >= 5) {
+            if (closes.length >= 1) {
               const meta = result.meta || {};
               curPrice = meta.regularMarketPrice ?? closes[closes.length - 1];
               prevClose = meta.chartPreviousClose ?? meta.previousClose ?? (closes.length > 1 ? closes[closes.length - 2] : curPrice);
@@ -530,7 +541,7 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
       free_cashflow:      _src(fcf, yahooLive),
       operating_cashflow: _src(opcf != null ? opcf : (fcf ? fcf * 1.5 : null), yahooLive),
       net_income:         null,
-      market_cap:         _src(marketCap != null ? marketCap : (curPrice * 80000000), yahooLive),
+      market_cap:         _src(marketCap, yahooLive),
       long_business_summary: summary,
     },
   };

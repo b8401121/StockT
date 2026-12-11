@@ -3,6 +3,8 @@ import { invoke } from "./platform";
 export interface StockEntry {
   symbol: string;
   name: string;
+  code?: string;
+  market?: string;
 }
 
 let cachedStocks: StockEntry[] = [];
