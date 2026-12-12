@@ -1146,16 +1146,32 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
               )}
 
               {/* 相關新聞 */}
-              {news.length > 0 && (
-                <div className="info-section">
-                  <div className="info-section-header">🗞️ 相關新聞</div>
-                  <div className="info-section-body">
+              <div className="info-section">
+                <div className="info-section-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>🗞️ 相關新聞</span>
+                  <a
+                    href={`https://news.google.com/search?q=${encodeURIComponent(info.name || info.symbol.split(".")[0])}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      stockService.openUrl(`https://news.google.com/search?q=${encodeURIComponent(info.name || info.symbol.split(".")[0])}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`);
+                    }}
+                    style={{ fontSize: "0.72rem", color: "var(--accent-blue)", textDecoration: "none", fontWeight: 500 }}
+                  >
+                    Google 新聞 ↗
+                  </a>
+                </div>
+                <div className="info-section-body">
+                  {news.length > 0 ? (
                     <ul className="news-list">
                       {news.map((item, i) => (
                         <li className="news-item" key={i}>
                           <a
                             className="news-link"
-                            href="#"
+                            href={item.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
                             onClick={(e) => {
                               e.preventDefault();
                               stockService.openUrl(item.link);
@@ -1166,9 +1182,13 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
                         </li>
                       ))}
                     </ul>
-                  </div>
+                  ) : (
+                    <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", padding: "4px 0" }}>
+                      暫無即時新聞資料，請點擊右上角「Google 新聞 ↗」直接查看最新報導。
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
 
               {/* 快捷按鈕 */}
               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "8px" }}>

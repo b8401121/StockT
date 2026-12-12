@@ -1367,12 +1367,76 @@ async function refreshLiveMarketQuotes(): Promise<void> {
     }
 
     case "fetch_news": {
-      const q = args.query || "台股";
-      return [
-        { title: `${q} 最新營運展望正向，外資維持買進評等`, link: "https://finance.yahoo.com" },
-        { title: `台股盤中焦點：${q} 表現亮眼，成交量放大`, link: "https://finance.yahoo.com" },
-        { title: `${q} 公布最新獲利數據，毛利率優於市場預期`, link: "https://finance.yahoo.com" },
-      ] as unknown as T;
+      const q = String(args?.query || "台股").trim();
+      const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
+
+      // 1. 優先透過 rss2json 解析 Google News 台灣中文 RSS（原生支援瀏覽器 CORS）
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 7500);
+        const res = await fetch(
+          `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssUrl)}`,
+          { signal: ctrl.signal }
+        );
+        clearTimeout(tid);
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.status === "ok" && Array.isArray(json.items) && json.items.length > 0) {
+            const parsed = json.items
+              .slice(0, 8)
+              .map((it: any) => ({
+                title: String(it?.title || "").replace(/<!\[CDATA\[|\]\]>/g, "").trim(),
+                link: String(it?.link || "").trim(),
+              }))
+              .filter((it: { title: string; link: string }) => it.title && /^https?:\/\//i.test(it.link));
+            if (parsed.length > 0) return parsed as unknown as T;
+          }
+        }
+      } catch {}
+
+      // 2. 備援：透過 allorigins 抓取原始 Google News RSS XML 並以 DOMParser 解析
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 7500);
+        const res = await fetch(
+          `https://api.allorigins.win/raw?url=${encodeURIComponent(rssUrl)}`,
+          { signal: ctrl.signal }
+        );
+        clearTimeout(tid);
+        if (res.ok) {
+          const xmlText = await res.text();
+          if (xmlText && xmlText.includes("<item>")) {
+            const doc = new DOMParser().parseFromString(xmlText, "text/xml");
+            const nodes = Array.from(doc.querySelectorAll("item")).slice(0, 8);
+            const parsed = nodes
+              .map((node) => ({
+                title: (node.querySelector("title")?.textContent || "").trim(),
+                link: (node.querySelector("link")?.textContent || "").trim(),
+              }))
+              .filter((it) => it.title && /^https?:\/\//i.test(it.link));
+            if (parsed.length > 0) return parsed as unknown as T;
+          }
+        }
+      } catch {}
+
+      // 3. 備援：透過 CORS 代理查詢 Yahoo Finance 真實新聞 API
+      try {
+        const yfUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&newsCount=8&quotesCount=0&lang=zh-Hant-TW&region=TW`;
+        const yfJson = await fetchCorsJson(yfUrl, 7500);
+        if (Array.isArray(yfJson?.news) && yfJson.news.length > 0) {
+          const parsed = yfJson.news
+            .slice(0, 8)
+            .map((it: any) => ({
+              title: String(it?.title || "").trim(),
+              link: String(it?.link || "").trim(),
+            }))
+            .filter((it: { title: string; link: string }) => it.title && /^https?:\/\//i.test(it.link));
+          if (parsed.length > 0) return parsed as unknown as T;
+        }
+      } catch {}
+
+      // Zero-Tolerance Fallback：若所有真實新聞來源皆暫時無法連線，誠實返回空陣列，絕不捏造假新聞
+      return [] as unknown as T;
     }
 
     default:
