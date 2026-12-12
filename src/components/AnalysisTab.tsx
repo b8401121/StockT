@@ -15,7 +15,7 @@ import { HardwareBadge } from "./HardwareBadge";
 import { useAppTheme } from "../utils/theme";
 
 import { getCachedStocks, subscribeStocks, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
-import { getCompanyBusinessSummary, isBoilerplateSummary } from "../utils/companyProfiles";
+import { getCompanyBusinessSummary, cleanBusinessSummary } from "../utils/companyProfiles";
 import { fetchLiveCompanyProfile, LiveCompanyProfile } from "../utils/platform";
 
 // ─── 大盤與指數專用定義與說明字典 ─────────────────────────────────────────
@@ -1186,7 +1186,7 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
                   {(() => {
                     const coId = info.symbol.split(".")[0];
                     const curatedSummary = getCompanyBusinessSummary(coId, info.symbol, info.name || info.symbol, info.sector || undefined);
-                    const rawSummary = !isBoilerplateSummary(info.long_business_summary) ? (info.long_business_summary || "").trim() : "";
+                    const rawSummary = cleanBusinessSummary(info.long_business_summary);
                     const profileUrl = `https://tw.stock.yahoo.com/quote/${encodeURIComponent(info.symbol)}/profile`;
 
                     return (

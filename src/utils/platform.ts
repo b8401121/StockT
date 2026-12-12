@@ -783,6 +783,7 @@ const profileMemoryCache = new Map<string, { profile: LiveCompanyProfile | null;
 
 /**
  * 即時抓取 Yahoo 奇摩股市「基本資料」官方頁面（涵蓋上市/上櫃/興櫃真實公司營業項目與基本資訊）
+ * 內建微幅錯峰與重試機制，避免與新聞/K線請求同時打向代理觸發 429 限流
  */
 export async function fetchLiveCompanyProfile(symbol: string): Promise<LiveCompanyProfile | null> {
   const sym = (symbol || "").trim().toUpperCase();
@@ -793,56 +794,64 @@ export async function fetchLiveCompanyProfile(symbol: string): Promise<LiveCompa
     return cached.profile;
   }
 
-  try {
-    const ctrl = new AbortController();
-    const tid = setTimeout(() => ctrl.abort(), 8500);
-    const target = `https://r.jina.ai/https://tw.stock.yahoo.com/quote/${encodeURIComponent(sym)}/profile`;
-    const res = await fetch(target, { signal: ctrl.signal });
-    clearTimeout(tid);
-    if (!res.ok) return null;
+  const target = `https://r.jina.ai/https://tw.stock.yahoo.com/quote/${encodeURIComponent(sym)}/profile`;
 
-    const md = await res.text();
-    const lines = md.split(/\r?\n/).map((l) => l.trim());
-    const extractField = (label: string): string | undefined => {
-      for (let i = 0; i < lines.length; i++) {
-        if (lines[i] === label) {
-          for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
-            if (lines[j] && lines[j] !== "--") {
-              return lines[j];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    // 第一次延遲 350ms 錯開新聞請求；若重試則等待 1200ms
+    await new Promise((r) => setTimeout(r, attempt === 0 ? 350 : 1200));
+    try {
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 12000);
+      const res = await fetch(target, { signal: ctrl.signal });
+      clearTimeout(tid);
+      if (!res.ok) continue;
+
+      const md = await res.text();
+      if (!md || md.includes("AbuseAlleviationError")) continue;
+
+      const lines = md.split(/\r?\n/).map((l) => l.trim());
+      const extractField = (label: string): string | undefined => {
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i] === label) {
+            for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+              if (lines[j] && lines[j] !== "--") {
+                return lines[j];
+              }
             }
           }
         }
+        return undefined;
+      };
+
+      const rawWebsite = extractField("公司網站");
+      let website: string | undefined;
+      if (rawWebsite) {
+        const m = rawWebsite.match(/\((https?:\/\/[^)\s]+)\)/) || rawWebsite.match(/(https?:\/\/[^\s]+)/);
+        website = m ? m[1] : undefined;
       }
-      return undefined;
-    };
 
-    const rawWebsite = extractField("公司網站");
-    let website: string | undefined;
-    if (rawWebsite) {
-      const m = rawWebsite.match(/\((https?:\/\/[^)\s]+)\)/) || rawWebsite.match(/(https?:\/\/[^\s]+)/);
-      website = m ? m[1] : undefined;
-    }
+      const profile: LiveCompanyProfile = {
+        companyName: extractField("公司名稱"),
+        industry: extractField("產業類別"),
+        business: extractField("主要經營業務"),
+        foundedDate: extractField("成立時間"),
+        listedDate: extractField("掛牌日期"),
+        chairman: extractField("董事長"),
+        ceo: extractField("總經理"),
+        capital: extractField("實收資本額"),
+        website,
+        address: extractField("公司地址"),
+      };
 
-    const profile: LiveCompanyProfile = {
-      companyName: extractField("公司名稱"),
-      industry: extractField("產業類別"),
-      business: extractField("主要經營業務"),
-      foundedDate: extractField("成立時間"),
-      listedDate: extractField("掛牌日期"),
-      chairman: extractField("董事長"),
-      ceo: extractField("總經理"),
-      capital: extractField("實收資本額"),
-      website,
-      address: extractField("公司地址"),
-    };
-
-    const hasUseful = Boolean(profile.business || profile.industry || profile.foundedDate || profile.chairman);
-    const out = hasUseful ? profile : null;
-    profileMemoryCache.set(sym, { profile: out, expireAt: Date.now() + 30 * 60 * 1000 });
-    return out;
-  } catch {
-    return null;
+      const hasUseful = Boolean(profile.business || profile.industry || profile.foundedDate || profile.chairman);
+      if (hasUseful) {
+        profileMemoryCache.set(sym, { profile, expireAt: Date.now() + 30 * 60 * 1000 });
+        return profile;
+      }
+    } catch {}
   }
+
+  return null;
 }
 
 /**
