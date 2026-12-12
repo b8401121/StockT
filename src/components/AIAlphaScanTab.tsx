@@ -90,38 +90,38 @@ function filterSymbolsByMarket(allKeys: string[], fundamentalsMap: Record<string
 const STRATEGIES = [
   {
     id: "strong_bull",
-    label: "⭐⭐⭐⭐⭐ 極致多頭 (校準勝率 ≥ 62%)",
-    filterFn: (s: AIAlphaResult) => s.winRatePct >= 62.0,
+    label: "⭐⭐⭐⭐⭐ 極致多頭 (校準勝率 ≥ 56%)",
+    filterFn: (s: AIAlphaResult) => s.winRatePct >= 56.0,
   },
   {
     id: "solid_bull",
-    label: "⭐⭐⭐⭐ 穩健多頭 (校準勝率 ≥ 56%)",
-    filterFn: (s: AIAlphaResult) => s.winRatePct >= 56.0,
+    label: "⭐⭐⭐⭐ 穩健多頭 (校準勝率 ≥ 54%)",
+    filterFn: (s: AIAlphaResult) => s.winRatePct >= 54.0,
   },
   {
     id: "finlab_momentum",
     label: "🚀 FinLab 波段飆股 (動能加分 + 基本面正向)",
     filterFn: (s: AIAlphaResult, info: StockInfoFull) =>
-      s.winRatePct >= 54 && (metricVal(info.roe) ?? 0) >= 0.08 && (metricVal(info.eps) ?? 0) > 0,
+      s.winRatePct >= 53.0 && (metricVal(info.roe) ?? 0) >= 0.08 && (metricVal(info.eps) ?? 0) > 0,
   },
   {
     id: "value_alpha",
     label: "💎 價值高勝率 (高 ROE ≥ 12% + 本益比合理 ≤ 25)",
     filterFn: (s: AIAlphaResult, info: StockInfoFull) =>
-      s.winRatePct >= 54 &&
+      s.winRatePct >= 53.0 &&
       (metricVal(info.roe) ?? 0) >= 0.12 &&
       (metricVal(info.tw_pe ?? info.pe) ?? 20) <= 25,
   },
   {
     id: "growth_alpha",
-    label: "📈 雙重擴張成長 (營收 YoY ≥ 10% + 勝率 ≥ 55%)",
+    label: "📈 雙重擴張成長 (營收 YoY ≥ 10% + 勝率 ≥ 53.5%)",
     filterFn: (s: AIAlphaResult, info: StockInfoFull) =>
-      s.winRatePct >= 55 && (metricVal(info.revenue_growth) ?? 0) >= 0.10,
+      s.winRatePct >= 53.5 && (metricVal(info.revenue_growth) ?? 0) >= 0.10,
   },
   {
     id: "landmine_risk",
-    label: "⚠️ 偏空避險名單 (校準勝率 ≤ 49% / 虧損地雷)",
-    filterFn: (s: AIAlphaResult) => s.winRatePct <= 49 || s.convictionTier.includes("偏空避險"),
+    label: "⚠️ 偏空避險名單 (校準勝率 < 50% / 虧損地雷)",
+    filterFn: (s: AIAlphaResult) => s.winRatePct < 50.0 || s.convictionTier.includes("偏空避險"),
   },
 ];
 
@@ -759,9 +759,9 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
             <tbody>
               {results.map((r) => {
                 const cleanSym = r.symbol.replace(/\.(TW|TWO)$/, "");
-                const isRisk = r.convictionTier.includes("偏空") || r.winRatePct <= 40;
-                const isTopWin = r.winRatePct >= 68;
-                const winColor = isTopWin ? "#38bdf8" : r.winRatePct >= 58 ? "#a855f7" : r.winRatePct <= 48 ? "#ef4444" : "#facc15";
+                const isRisk = r.convictionTier.includes("偏空") || r.winRatePct < 50.0;
+                const isTopWin = r.winRatePct >= 56.0;
+                const winColor = isTopWin ? "#38bdf8" : r.winRatePct >= 54.0 ? "#a855f7" : r.winRatePct < 50.0 ? "#ef4444" : "#facc15";
 
                 return (
                   <tr key={r.symbol}>

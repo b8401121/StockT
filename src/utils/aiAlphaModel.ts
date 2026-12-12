@@ -1092,15 +1092,15 @@ export function evaluateAIAlpha(
   calibratedWinRate = Number(Math.max(20.0, Math.min(78.0, calibratedWinRate)).toFixed(1));
   expectedAlpha = Number(expectedAlpha.toFixed(1));
 
-  // 評級決定 (對齊 Walk-Forward 實證校準機率分佈)
+  // 評級決定 (對齊 Walk-Forward PAVA 實證校準機率分位：Top 10% ≥ 56%、優勢 ≥ 54%、偏空 < 50%)
   let convictionTier: AIAlphaResult["convictionTier"] = "⭐⭐⭐ 中性盤整";
   if (isDegraded) {
     convictionTier = "⚠️ 資料不全・謹慎參考";
-  } else if (calibratedWinRate >= 62.0) {
-    convictionTier = "⭐⭐⭐⭐⭐ 強烈看多";
   } else if (calibratedWinRate >= 56.0) {
+    convictionTier = "⭐⭐⭐⭐⭐ 強烈看多";
+  } else if (calibratedWinRate >= 54.0) {
     convictionTier = "⭐⭐⭐⭐ 穩健多頭";
-  } else if (calibratedWinRate >= 49.0) {
+  } else if (calibratedWinRate >= 50.0) {
     convictionTier = "⭐⭐⭐ 中性盤整";
   } else {
     convictionTier = "⚠️ 偏空避險";

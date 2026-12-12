@@ -184,10 +184,10 @@ function evaluateStockForMode(
         score += 1.0;
         reasons.push(`基本面優良(${getFsGrade(fs.score)})`);
       }
-      if (aiAlpha.winRatePct >= 62) {
+      if (aiAlpha.winRatePct >= 56) {
         score += 1.2;
         reasons.push(`AI強勢勝率(${aiAlpha.winRatePct.toFixed(1)}%)`);
-      } else if (aiAlpha.winRatePct >= 56) {
+      } else if (aiAlpha.winRatePct >= 54) {
         score += 0.6;
         reasons.push(`AI穩健勝率(${aiAlpha.winRatePct.toFixed(1)}%)`);
       }
@@ -224,10 +224,10 @@ function evaluateStockForMode(
         reasons.push(`營收成長 YoY +${(revVal * 100).toFixed(1)}%`);
       }
 
-      if (aiAlpha.winRatePct >= 62) {
+      if (aiAlpha.winRatePct >= 56) {
         score += 1.2;
         reasons.push(`AI強勢勝率 (${aiAlpha.winRatePct.toFixed(1)}%)`);
-      } else if (aiAlpha.winRatePct >= 56) {
+      } else if (aiAlpha.winRatePct >= 54) {
         score += 0.6;
         reasons.push(`AI穩健勝率 (${aiAlpha.winRatePct.toFixed(1)}%)`);
       }
@@ -422,7 +422,7 @@ function evaluateStockForMode(
   }
 
   // AI 偏空避險 (對齊 Walk-Forward Isotonic 校準勝率分位)
-  if (aiAlpha.winRatePct <= 49) {
+  if (aiAlpha.winRatePct < 50) {
     shortScore += 1.5;
     shortReasons.push(`AI量化評估偏空(勝率${aiAlpha.winRatePct.toFixed(1)}%)`);
   } else if (aiAlpha.winRatePct <= 52) {
@@ -728,7 +728,7 @@ export const ScannerTab: React.FC<{ onAnalyze?: (sym: string) => void }> = ({ on
                     <td>
                       {r.aiWinRate !== undefined ? (
                         <div>
-                          <span style={{ fontWeight: 700, color: r.aiWinRate >= 62 ? (isWarm ? "#0284c7" : "#38bdf8") : r.aiWinRate >= 56 ? "#c084fc" : r.aiWinRate <= 49 ? "#ef4444" : (isWarm ? "#b45309" : "#facc15") }}>
+                          <span style={{ fontWeight: 700, color: r.aiWinRate >= 56 ? (isWarm ? "#0284c7" : "#38bdf8") : r.aiWinRate >= 54 ? "#c084fc" : r.aiWinRate < 50 ? "#ef4444" : (isWarm ? "#b45309" : "#facc15") }}>
                             {r.aiWinRate.toFixed(1)}%
                           </span>
                           <div style={{ fontSize: "0.70rem", color: "var(--text-muted)" }}>{r.aiConviction}</div>
