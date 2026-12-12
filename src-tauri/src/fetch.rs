@@ -480,9 +480,10 @@ pub async fn fetch_stock_data(symbol: String, range: String) -> Result<StockData
         } else {
             cand.clone()
         };
+        let interval = if range == "1d" { "5m" } else { "1d" };
         let chart_url = format!(
-            "https://query1.finance.yahoo.com/v8/finance/chart/{}?range={}&interval=1d&includeAdjustedClose=true",
-            encoded_sym, range
+            "https://query1.finance.yahoo.com/v8/finance/chart/{}?range={}&interval={}&includeAdjustedClose=true",
+            encoded_sym, range, interval
         );
 
         match client.get(&chart_url).send().await {
@@ -524,7 +525,7 @@ pub async fn fetch_stock_data(symbol: String, range: String) -> Result<StockData
     let previous_close = meta["previousClose"]
         .as_f64()
         .or_else(|| {
-            if valid_closes_vec.len() >= 2 {
+            if range != "1d" && valid_closes_vec.len() >= 2 {
                 Some(valid_closes_vec[valid_closes_vec.len() - 2])
             } else {
                 None

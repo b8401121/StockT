@@ -185,15 +185,36 @@ function saveStoredWatchlistsIndex(lists: string[]) {
   }
 }
 
-// ─── 產生各別標的真實特徵的基本面財務比率 (Zero-Tolerance for Fake Fallbacks) ─────
-function getDeterministicFundamentals(coId: string, normSym: string, _curPrice: number, stockName: string) {
+// ─── 產生各別標的真實特徵的基本面財務比率 (Zero-Tolerance for Fake Fallbacks & 支援最新即時價動態重算估值) ─────
+function getDeterministicFundamentals(coId: string, normSym: string, curPrice: number, stockName: string) {
   const official = (FUND_MAP && FUND_MAP[coId]) ? FUND_MAP[coId] : null;
   const summary = getCompanyBusinessSummary(coId, normSym, stockName);
 
   if (official) {
-    const pe = official.pe != null ? Number(official.pe) : null;
-    const pb = official.pb != null ? Number(official.pb) : null;
-    const dy = official.dividend_yield != null ? Number(official.dividend_yield) : null;
+    const snapPrice = official.close_price != null && Number(official.close_price) > 0 ? Number(official.close_price) : 0;
+    const priceRatio = curPrice > 0 && snapPrice > 0 ? curPrice / snapPrice : 1;
+
+    const eps = official.eps != null ? Number(official.eps) : null;
+    const rawPe = official.pe != null ? Number(official.pe) : null;
+    const rawPb = official.pb != null ? Number(official.pb) : null;
+    const rawDy = official.dividend_yield != null ? Number(official.dividend_yield) : null;
+    const cashDiv = official.cash_dividend != null && Number(official.cash_dividend) > 0 ? Number(official.cash_dividend) : null;
+
+    // 依今日真實即時股價 curPrice 動態重算 PE / PB / 現金殖利率，消除靜態快照滯後偏差
+    const pe =
+      curPrice > 0 && eps != null && eps > 0
+        ? Number((curPrice / eps).toFixed(2))
+        : rawPe != null && rawPe > 0
+        ? Number((rawPe * priceRatio).toFixed(2))
+        : rawPe;
+    const pb = rawPb != null && rawPb > 0 ? Number((rawPb * priceRatio).toFixed(2)) : rawPb;
+    const dy =
+      curPrice > 0 && cashDiv != null
+        ? Number((cashDiv / curPrice).toFixed(4))
+        : rawDy != null && rawDy > 0 && priceRatio > 0
+        ? Number((rawDy / priceRatio).toFixed(4))
+        : rawDy;
+
     const roe = official.roe != null ? Number(official.roe) : null;
     const gm = official.gross_margins != null ? Number(official.gross_margins) : null;
     const opm = official.operating_margins != null ? Number(official.operating_margins) : null;
@@ -202,19 +223,20 @@ function getDeterministicFundamentals(coId: string, normSym: string, _curPrice: 
     const earnGrowth = official.earnings_growth != null ? Number(official.earnings_growth) : null;
     const de = official.debt_to_equity != null ? Number(official.debt_to_equity) : null;
     const cr = official.current_ratio != null ? Number(official.current_ratio) : null;
+    const qr = official.quick_ratio != null ? Number(official.quick_ratio) : null;
     const fcf = official.free_cashflow != null ? Number(official.free_cashflow) : null;
     const opcf = official.operating_cashflow != null ? Number(official.operating_cashflow) : null;
-    const eps = official.eps != null ? Number(official.eps) : null;
-    const marketCap = official.market_cap != null ? Number(official.market_cap) : null;
+    const rawMcap = official.market_cap != null ? Number(official.market_cap) : null;
+    const marketCap = rawMcap != null && rawMcap > 0 ? Math.round(rawMcap * priceRatio) : rawMcap;
 
     return {
-      pe, pb, dy, roe, gm, opm, nm, revGrowth, earnGrowth, de, cr, fcf, opcf, eps, marketCap, summary
+      pe, pb, dy, roe, gm, opm, nm, revGrowth, earnGrowth, de, cr, qr, fcf, opcf, eps, marketCap, summary
     };
   }
 
   return {
     pe: null, pb: null, dy: null, roe: null, gm: null, opm: null, nm: null,
-    revGrowth: null, earnGrowth: null, de: null, cr: null, fcf: null,
+    revGrowth: null, earnGrowth: null, de: null, cr: null, qr: null, fcf: null,
     opcf: null, eps: null, marketCap: null, summary
   };
 }
@@ -667,6 +689,8 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
   let nm: number | null = seedFund.nm;
   let de: number | null = seedFund.de;
   let cr: number | null = seedFund.cr;
+  let qr: number | null = seedFund.qr;
+  let fcfPeForward: number | null = null;
   let marketCap: number | null = seedFund.marketCap;
   let summary = seedFund.summary;
 
@@ -686,11 +710,15 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
         if (fd.earningsGrowth?.raw != null) earnGrowth = fd.earningsGrowth.raw;
         if (fd.returnOnEquity?.raw != null) roe = fd.returnOnEquity.raw;
         if (fd.grossMargins?.raw != null) gm = fd.grossMargins.raw;
+        if (fd.operatingMargins?.raw != null) opm = fd.operatingMargins.raw;
         if (fd.profitMargins?.raw != null) nm = fd.profitMargins.raw;
         if (fd.debtToEquity?.raw != null) de = fd.debtToEquity.raw;
         if (fd.currentRatio?.raw != null) cr = fd.currentRatio.raw;
+        if (fd.quickRatio?.raw != null) qr = fd.quickRatio.raw;
         if (fd.freeCashflow?.raw != null) fcf = fd.freeCashflow.raw;
+        if (fd.operatingCashflow?.raw != null) opcf = fd.operatingCashflow.raw;
         if (ks.trailingPE?.raw != null || sd.trailingPE?.raw != null) pe = ks.trailingPE?.raw || sd.trailingPE?.raw;
+        if (ks.forwardPE?.raw != null || sd.forwardPE?.raw != null) fcfPeForward = ks.forwardPE?.raw || sd.forwardPE?.raw;
         if (ks.priceToBook?.raw != null) pb = ks.priceToBook.raw;
         if (sd.dividendYield?.raw != null) dy = sd.dividendYield.raw;
         if (ap.longBusinessSummary) summary = ap.longBusinessSummary;
@@ -699,14 +727,13 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
     } catch {}
   }
 
-  // Determine if values came from Yahoo Proxy (live) or MOPS static JSON
+  // Determine if values came from Yahoo Proxy (live) or MOPS static JSON (Zero Synthetic Estimation)
   const repPeriod = officialFund?.report_period || "2026 Q2";
   const repAvail = repPeriod.includes("Q3") ? "2026-10-31" : "2026-08-14";
   const revPeriod = officialFund?.revenue_month || "2026/09";
   const _src = (v: number | null, live: boolean, p = repPeriod): Metric<number> | null =>
     v != null ? (live ? mkYahoo(v, p) : mkMops(v, p, undefined, repAvail)) : null;
-  // revGrowth/earnGrowth/roe/gm/de/cr/fcf may have been overwritten by Yahoo proxy
-  // We track liveness via a flag set in the Yahoo proxy fetch block above
+
   const result: StockData = {
     ohlcv: finalOhlcv,
     info: {
@@ -715,21 +742,21 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
       current_price:      curPrice > 0 ? mkYahoo(curPrice) : null,
       previous_close:     prevClose > 0 ? mkYahoo(prevClose) : null,
       pe:                 _src(pe, yahooLive),
-      forward_pe:         pe != null ? _src(pe * 0.95, yahooLive) : null,
+      forward_pe:         _src(fcfPeForward, yahooLive),
       pb:                 _src(pb, yahooLive),
       dividend_yield:     _src(dy, yahooLive),
-      eps:                _src(eps != null ? eps : (curPrice > 0 && pe ? curPrice / pe : null), yahooLive),
+      eps:                _src(eps, yahooLive),
       roe:                _src(roe, yahooLive),
       gross_margins:      _src(gm, yahooLive),
-      operating_margins:  _src(opm != null ? opm : (gm ? gm * 0.6 : null), yahooLive),
+      operating_margins:  _src(opm, yahooLive),
       profit_margins:     _src(nm, yahooLive),
       revenue_growth:     _src(revGrowth, yahooLive, revPeriod),
       earnings_growth:    _src(earnGrowth, yahooLive),
       current_ratio:      _src(cr, yahooLive),
-      quick_ratio:        _src(cr ? cr * 0.8 : null, yahooLive),
+      quick_ratio:        _src(qr, yahooLive),
       debt_to_equity:     _src(de, yahooLive),
       free_cashflow:      _src(fcf, yahooLive),
-      operating_cashflow: _src(opcf != null ? opcf : (fcf ? fcf * 1.5 : null), yahooLive),
+      operating_cashflow: _src(opcf, yahooLive),
       net_income:         null,
       market_cap:         _src(marketCap, yahooLive),
       long_business_summary: summary,
@@ -864,6 +891,7 @@ export async function invoke<T = any>(cmd: string, args: Record<string, any> = {
       if (num >= 4100 && num <= 4999) return "電子零組件" as unknown as T;
       if (num >= 5000 && num <= 5999) return "服務/觀光/貿易" as unknown as T;
       if (num >= 6000 && num <= 6999) return "其他/小型股" as unknown as T;
+      if (num >= 7000 && num <= 7999) return "新興/興櫃與7xxx" as unknown as T;
       if (num >= 8000 && num <= 9999) return "生技/其他" as unknown as T;
       return "自選/其他" as unknown as T;
     }
@@ -1049,14 +1077,14 @@ async function refreshLiveMarketQuotes(): Promise<void> {
           continue;
         }
 
-        // 2. 利用本地真實 1,979 檔官方基本面資料庫秒開
+        // 2. 利用本地真實 1,979 檔官方基本面資料庫秒開 (零假價格、零合成倍數)
         if (official) {
-          const curPrice = official.close_price != null && Number(official.close_price) > 0 ? Number(official.close_price) : 50;
+          const curPrice = official.close_price != null && Number(official.close_price) > 0 ? Number(official.close_price) : 0;
           const openPrice = official.open_price != null && Number(official.open_price) > 0 ? Number(official.open_price) : curPrice;
           const highPrice = official.high_price != null && Number(official.high_price) > 0 ? Number(official.high_price) : Math.max(curPrice, openPrice);
           const lowPrice = official.low_price != null && Number(official.low_price) > 0 ? Number(official.low_price) : Math.min(curPrice, openPrice);
-          const changeVal = official.change != null ? Number(official.change) : 0;
-          const prevClose = openPrice ? openPrice : (changeVal ? curPrice - changeVal : curPrice);
+          const changeVal = official.change != null && !isNaN(Number(official.change)) ? Number(official.change) : 0;
+          const prevClose = curPrice > 0 ? (changeVal !== 0 ? curPrice - changeVal : curPrice) : 0;
           const seedFund = getDeterministicFundamentals(coId, normSym, curPrice, stockName);
           const nowTs = Math.floor(Date.now() / 1000);
           const repPeriod = official.report_period || "2026 Q2";
@@ -1064,13 +1092,15 @@ async function refreshLiveMarketQuotes(): Promise<void> {
           const revPeriod = official.revenue_month || "2026/09";
 
           results.push({
-            ohlcv: {
+            ohlcv: curPrice > 0 ? {
               timestamp: [nowTs],
               open: [openPrice],
               high: [highPrice],
               low: [lowPrice],
               close: [curPrice],
-              volume: [official.volume ? Number(official.volume) : 1000000],
+              volume: [official.volume != null ? Number(official.volume) : 0],
+            } : {
+              timestamp: [], open: [], high: [], low: [], close: [], volume: [],
             },
             info: {
               symbol: normSym,
@@ -1078,7 +1108,7 @@ async function refreshLiveMarketQuotes(): Promise<void> {
               current_price: curPrice > 0 ? mkMops(curPrice, repPeriod, undefined, repAvail) : null,
               previous_close: prevClose > 0 ? mkMops(prevClose, repPeriod, undefined, repAvail) : null,
               pe: seedFund.pe != null ? mkMops(seedFund.pe, repPeriod, undefined, repAvail) : null,
-              forward_pe: seedFund.pe != null ? mkMops(seedFund.pe * 0.95, repPeriod, undefined, repAvail) : null,
+              forward_pe: null,
               pb: seedFund.pb != null ? mkMops(seedFund.pb, repPeriod, undefined, repAvail) : null,
               dividend_yield: seedFund.dy != null ? mkMops(seedFund.dy, repPeriod, undefined, repAvail) : null,
               eps: seedFund.eps != null ? mkMops(seedFund.eps, repPeriod, undefined, repAvail) : null,
@@ -1089,7 +1119,7 @@ async function refreshLiveMarketQuotes(): Promise<void> {
               revenue_growth: seedFund.revGrowth != null ? mkMops(seedFund.revGrowth, revPeriod, undefined, repAvail) : null,
               earnings_growth: seedFund.earnGrowth != null ? mkMops(seedFund.earnGrowth, repPeriod, undefined, repAvail) : null,
               current_ratio: seedFund.cr != null ? mkMops(seedFund.cr, repPeriod, undefined, repAvail) : null,
-              quick_ratio: seedFund.cr != null ? mkMops(seedFund.cr * 0.8, repPeriod, undefined, repAvail) : null,
+              quick_ratio: seedFund.qr != null ? mkMops(seedFund.qr, repPeriod, undefined, repAvail) : null,
               debt_to_equity: seedFund.de != null ? mkMops(seedFund.de, repPeriod, undefined, repAvail) : null,
               free_cashflow: seedFund.fcf != null ? mkMops(seedFund.fcf, repPeriod, undefined, repAvail) : null,
               operating_cashflow: seedFund.opcf != null ? mkMops(seedFund.opcf, repPeriod, undefined, repAvail) : null,
@@ -1113,13 +1143,19 @@ async function refreshLiveMarketQuotes(): Promise<void> {
     }
 
     case "fetch_tw_fundamentals": {
-      const sampleMap: Record<string, { pe?: number; pb?: number; yield_rate?: number }> = {
-        "2330": { pe: 24.5, pb: 6.2, yield_rate: 0.021 },
-        "2317": { pe: 14.8, pb: 1.6, yield_rate: 0.048 },
-        "2454": { pe: 22.1, pb: 4.5, yield_rate: 0.052 },
-        "0050": { pe: 18.2, pb: 2.4, yield_rate: 0.035 },
-      };
-      return sampleMap as unknown as T;
+      const outMap: Record<string, { pe?: number; pb?: number; yield_rate?: number }> = {};
+      if (FUND_MAP) {
+        for (const [code, row] of Object.entries(FUND_MAP)) {
+          if (!row) continue;
+          const pe = row.pe != null && !isNaN(Number(row.pe)) ? Number(row.pe) : undefined;
+          const pb = row.pb != null && !isNaN(Number(row.pb)) ? Number(row.pb) : undefined;
+          const yr = row.dividend_yield != null && !isNaN(Number(row.dividend_yield)) ? Number(row.dividend_yield) : undefined;
+          if (pe !== undefined || pb !== undefined || yr !== undefined) {
+            outMap[code] = { pe, pb, yield_rate: yr };
+          }
+        }
+      }
+      return outMap as unknown as T;
     }
 
     case "fetch_detailed_fundamentals": {

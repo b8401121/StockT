@@ -307,23 +307,26 @@ export async function fetchIndexHistory(symbol: string, range: "1d" | "1mo" | "3
     const encSym = symbol.startsWith("^") ? "%5E" + symbol.slice(1) : symbol;
     const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encSym}?range=${range}&interval=${interval}`;
     const proxyUrls = [
-      `https://r.jina.ai/http://query1.finance.yahoo.com/v8/finance/chart/${encSym}?range=${range}&interval=${interval}`,
+      `https://r.jina.ai/${targetUrl}`,
       `https://corsproxy.org/?url=${encodeURIComponent(targetUrl)}`,
       targetUrl,
     ];
 
     for (const url of proxyUrls) {
       try {
-        const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
+        const resp = await fetch(url, { signal: AbortSignal.timeout(7000) });
         if (resp.ok) {
           const text = await resp.text();
           let json: any = null;
+          const mdIdx = text.indexOf("Markdown Content:");
+          const body = mdIdx !== -1 ? text.slice(mdIdx + "Markdown Content:".length).trim() : text.trim();
           try {
-            json = JSON.parse(text);
+            json = JSON.parse(body);
           } catch {
-            const match = text.match(/\{[\s\S]*\}/);
-            if (match) {
-              try { json = JSON.parse(match[0]); } catch {}
+            const firstBrace = body.indexOf("{");
+            const lastBrace = body.lastIndexOf("}");
+            if (firstBrace !== -1 && lastBrace > firstBrace) {
+              try { json = JSON.parse(body.slice(firstBrace, lastBrace + 1)); } catch {}
             }
           }
           const res = json?.chart?.result?.[0];

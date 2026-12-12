@@ -8,8 +8,23 @@ import { stockService } from "../services/stockService";
 import { exportToHtmlFile } from "../utils/exportHtml";
 import twseFundamentals from "../utils/twse_mops_fundamentals.json";
 import { useAppTheme } from "../utils/theme";
+import { getCachedStocks, subscribeStocks, StockEntry } from "../utils/stocks";
 
 const fundamentalsMap: Record<string, any> = twseFundamentals as any;
+let STOCK_DB: StockEntry[] = getCachedStocks();
+const rebuildStockByCode = (list: StockEntry[]) => {
+  const m = new Map<string, StockEntry>();
+  for (const s of list) {
+    const code = s.symbol.split(".")[0];
+    if (code && !m.has(code)) m.set(code, s);
+  }
+  return m;
+};
+let STOCK_BY_CODE = rebuildStockByCode(STOCK_DB);
+subscribeStocks((stocks) => {
+  STOCK_DB = stocks;
+  STOCK_BY_CODE = rebuildStockByCode(stocks);
+});
 
 interface AIAlphaScanTabProps {
   onAnalyze?: (symbol: string) => void;
@@ -33,9 +48,10 @@ export interface ScanAuditMetrics {
 }
 
 const MARKETS = [
-  { label: "全部上市+上櫃", value: "ALL" },
+  { label: "全部上市+上櫃+興櫃", value: "ALL" },
   { label: "全部上市股 (.TW)", value: "TW" },
   { label: "全部上櫃股 (.TWO)", value: "TWO" },
+  { label: "全部興櫃股", value: "EMG" },
   { label: "ETF/指數基金 (00xx)", value: "00" },
   { label: "半導體/建造/資服 (30~36xx)", value: "3A" },
   { label: "光電/網路/通信 (37~38xx)", value: "3B" },
@@ -45,6 +61,7 @@ const MARKETS = [
   { label: "化學/玻璃/鋼鐵 (17~19xx)", value: "1B" },
   { label: "服務/觀光/貿易 (50~59xx)", value: "5A" },
   { label: "其他/小型股 (60~69xx)", value: "6A" },
+  { label: "新興/興櫃與7xxx (70~79xx)", value: "7A" },
   { label: "生技/其他 (80~99xx)", value: "8A" },
 ];
 
@@ -52,7 +69,6 @@ function isCommonStockOrValidEtf(symbol: string, market: string): boolean {
   const code = symbol.split(".")[0];
   if (code.length > 5 || /[a-zA-Z]/.test(code)) return false;
   if (/^\d{6}$/.test(code)) return false;
-  if (/^(03|04|05|06|07|08|70|71|72|73)\d+/.test(code) && !code.startsWith("00")) return false;
 
   if (market === "00") {
     return /^00\d{2,4}$/.test(code);
@@ -64,13 +80,15 @@ function filterSymbolsByMarket(allKeys: string[], fundamentalsMap: Record<string
   const m = (market || "ALL").toUpperCase();
   return allKeys.filter((k) => {
     const p = fundamentalsMap[k] || {};
-    const sym = p.symbol || `${k}.TW`;
+    const dbEntry = STOCK_BY_CODE.get(k);
+    const sym = dbEntry?.symbol || p.symbol || `${k}.TW`;
     if (!isCommonStockOrValidEtf(sym, market)) return false;
     const code = k.replace(/\D/g, "");
     if (!code || code.length > 5) return false;
     if (m === "ALL") return true;
     if (m === "TW" || m === "TWSE") return sym.endsWith(".TW");
-    if (m === "TWO" || m === "TPEX") return sym.endsWith(".TWO");
+    if (m === "TWO" || m === "TPEX") return sym.endsWith(".TWO") && dbEntry?.market !== "興櫃";
+    if (m === "EMG") return dbEntry?.market === "興櫃";
     if (m === "00") return code.startsWith("00");
     const n = parseInt(code, 10);
     if (isNaN(n)) return false;
@@ -82,6 +100,7 @@ function filterSymbolsByMarket(allKeys: string[], fundamentalsMap: Record<string
     if (m === "4A" || m === "41-49" || m === "41-47" || m.includes("41~49")) return n >= 4100 && n < 5000;
     if (m === "5A" || m === "50-59" || m.includes("50~59")) return n >= 5000 && n < 6000;
     if (m === "6A" || m === "60-69" || m === "61-68" || m.includes("60~69")) return n >= 6000 && n < 7000;
+    if (m === "7A" || m === "70-79" || m.includes("70~79")) return n >= 7000 && n < 8000;
     if (m === "8A" || m === "80-99" || m.includes("80~99")) return n >= 8000;
     return false;
   });
@@ -218,7 +237,9 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
     setProvenanceReport(null);
 
     try {
-      const allKeys = Object.keys(fundamentalsMap);
+      const allKeys = Array.from(
+        new Set([...Object.keys(fundamentalsMap), ...STOCK_DB.map((s) => s.symbol.split(".")[0]).filter(Boolean)])
+      );
       const targetKeys = filterSymbolsByMarket(allKeys, fundamentalsMap, market);
       // 確定性前置排序：純數字跨平台排序
       targetKeys.sort((a, b) => {
@@ -255,13 +276,14 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
 
       const buildBaseInfo = (key: string): { info: StockInfoFull; symbol: string; baseCurP: number; basePrevP: number } => {
         const p = fundamentalsMap[key] || {};
-        const symbol = p.symbol || `${key}.TW`;
+        const dbEntry = STOCK_BY_CODE.get(key);
+        const symbol = dbEntry?.symbol || p.symbol || `${key}.TW`;
         const baseCurP = safeNum(p.close_price ?? p.current_price ?? p.c) || 0;
         const basePrevP = safeNum(p.previous_close) ?? (p.close_price && p.change != null ? Number(p.close_price) - Number(p.change) : baseCurP);
 
         const info: StockInfoFull = {
           symbol,
-          name: p.name || p.n || key,
+          name: p.name || dbEntry?.name || p.n || key,
           current_price: baseCurP > 0 ? mkMops(baseCurP) : undefined,
           previous_close: basePrevP > 0 ? mkMops(basePrevP) : undefined,
           pe: (safeNum(p.pe)) != null ? mkMops((safeNum(p.pe))!) : undefined,
@@ -336,6 +358,20 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
               effectivePrevP = livePrev > 0 ? livePrev : liveP;
               info.current_price = mkYahoo(effectiveCurP);
               info.previous_close = mkYahoo(effectivePrevP);
+            }
+            // 若新上市或興櫃標的於靜態財報庫無紀錄，補入即時抓取到的基本面欄位
+            if (liveData.info) {
+              const li = liveData.info as any;
+              const fillKeys = [
+                "pe", "pb", "dividend_yield", "eps", "roe", "profit_margins", "gross_margins",
+                "operating_margins", "revenue_growth", "earnings_growth", "debt_to_equity",
+                "current_ratio", "quick_ratio", "free_cashflow", "operating_cashflow", "market_cap"
+              ] as const;
+              for (const fk of fillKeys) {
+                if ((info as any)[fk] == null && li[fk] != null) {
+                  (info as any)[fk] = li[fk];
+                }
+              }
             }
           } else {
             ohlcvMissing = true;

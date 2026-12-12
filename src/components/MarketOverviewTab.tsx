@@ -16,6 +16,7 @@ import {
   fetchIndexHistory,
 } from "../utils/marketService";
 import { calcSMA } from "../utils/indicators";
+import { useAppTheme } from "../utils/theme";
 
 interface MarketOverviewTabProps {
   onNavigateToAnalysis: (symbol: string) => void;
@@ -24,6 +25,8 @@ interface MarketOverviewTabProps {
 type Timeframe = "1d" | "1mo" | "3mo" | "6mo" | "1y";
 
 export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabProps) {
+  const [theme] = useAppTheme();
+  const isWarm = theme === "warm";
   const [quotes, setQuotes] = useState<MarketIndexQuote[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -79,9 +82,6 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
             const len = validCloses.length;
             if (len > 0) {
               const cur = validCloses[len - 1];
-              const prev = len > 1 ? validCloses[len - 2] : cur;
-              const chg = cur - prev;
-              const chgPct = prev > 0 ? (chg / prev) * 100 : 0;
               const highs = data.high.filter((h) => typeof h === "number" && !isNaN(h) && h > 0);
               const lows = data.low.filter((l) => typeof l === "number" && !isNaN(l) && l > 0);
               const opens = data.open.filter((o) => typeof o === "number" && !isNaN(o) && o > 0);
@@ -89,17 +89,26 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
               setQuotes((prevQuotes) => {
                 const idx = prevQuotes.findIndex((q) => q.symbol === selectedSymbol);
                 if (idx >= 0) {
+                  const existing = prevQuotes[idx];
+                  // 分時圖 (1d) 為 5 分鐘 K 線，validCloses[len-2] 是 5 分鐘前價格而非昨收價！必須保留真實昨收價
+                  const basePrev =
+                    timeframe === "1d"
+                      ? (existing.previousClose > 0 ? existing.previousClose : cur)
+                      : (existing.previousClose > 0 ? existing.previousClose : (len > 1 ? validCloses[len - 2] : cur));
+                  const chg = cur - basePrev;
+                  const chgPct = basePrev > 0 ? (chg / basePrev) * 100 : 0;
+
                   const next = [...prevQuotes];
                   next[idx] = {
-                    ...next[idx],
+                    ...existing,
                     price: cur,
-                    previousClose: prev,
+                    previousClose: basePrev,
                     change: chg,
                     changePct: chgPct,
-                    high: highs[highs.length - 1] || cur,
-                    low: lows[lows.length - 1] || cur,
-                    open: opens[opens.length - 1] || cur,
-                    sparkline: validCloses.slice(-10),
+                    high: timeframe === "1d" ? (highs.length > 0 ? Math.max(...highs) : cur) : (highs[highs.length - 1] || cur),
+                    low: timeframe === "1d" ? (lows.length > 0 ? Math.min(...lows) : cur) : (lows[lows.length - 1] || cur),
+                    open: timeframe === "1d" ? (opens[0] || cur) : (opens[opens.length - 1] || cur),
+                    sparkline: timeframe === "1d" ? (existing.sparkline?.length ? existing.sparkline : validCloses.slice(-10)) : validCloses.slice(-10),
                     status: "live",
                   };
                   return next;
@@ -137,24 +146,24 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
       height: 380,
       layout: {
         background: { type: ColorType.Solid, color: "transparent" },
-        textColor: "#94a3b8",
+        textColor: isWarm ? "#57534e" : "#94a3b8",
         fontSize: 12,
       },
       grid: {
-        vertLines: { color: "rgba(255, 255, 255, 0.05)" },
-        horzLines: { color: "rgba(255, 255, 255, 0.05)" },
+        vertLines: { color: isWarm ? "rgba(140, 110, 80, 0.12)" : "rgba(255, 255, 255, 0.05)" },
+        horzLines: { color: isWarm ? "rgba(140, 110, 80, 0.12)" : "rgba(255, 255, 255, 0.05)" },
       },
       crosshair: {
-        vertLine: { color: "rgba(255, 255, 255, 0.2)", width: 1, style: 2 },
-        horzLine: { color: "rgba(255, 255, 255, 0.2)", width: 1, style: 2 },
+        vertLine: { color: isWarm ? "rgba(120, 90, 60, 0.35)" : "rgba(255, 255, 255, 0.2)", width: 1, style: 2 },
+        horzLine: { color: isWarm ? "rgba(120, 90, 60, 0.35)" : "rgba(255, 255, 255, 0.2)", width: 1, style: 2 },
       },
       timeScale: {
-        borderColor: "rgba(255, 255, 255, 0.1)",
+        borderColor: isWarm ? "rgba(140, 110, 80, 0.2)" : "rgba(255, 255, 255, 0.1)",
         timeVisible: timeframe === "1d",
         secondsVisible: false,
       },
       rightPriceScale: {
-        borderColor: "rgba(255, 255, 255, 0.1)",
+        borderColor: isWarm ? "rgba(140, 110, 80, 0.2)" : "rgba(255, 255, 255, 0.1)",
         scaleMargins: { top: 0.1, bottom: 0.2 },
       },
     });
@@ -164,25 +173,27 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
     if (timeframe === "1d") {
       // 1D 分時圖使用平滑折線
       const lineSeries = chart.addLineSeries({
-        color: "#38bdf8",
+        color: isWarm ? "#0284c7" : "#38bdf8",
         lineWidth: 2,
         priceLineVisible: true,
       });
       lineSeriesRef.current = lineSeries;
     } else {
       // 日K / 週K / 月K 使用標準蠟燭圖 (台股慣例: 紅漲 綠跌)
+      const upC = isWarm ? "#dc2626" : "#ff5252";
+      const dnC = isWarm ? "#15803d" : "#4caf50";
       const candleSeries = chart.addCandlestickSeries({
-        upColor: "#ff5252",
-        downColor: "#4caf50",
-        borderUpColor: "#ff5252",
-        borderDownColor: "#4caf50",
-        wickUpColor: "#ff5252",
-        wickDownColor: "#4caf50",
+        upColor: upC,
+        downColor: dnC,
+        borderUpColor: upC,
+        borderDownColor: dnC,
+        wickUpColor: upC,
+        wickDownColor: dnC,
       });
       candleSeriesRef.current = candleSeries;
 
-      const ma5 = chart.addLineSeries({ color: "#facc15", lineWidth: 1, title: "MA5" });
-      const ma20 = chart.addLineSeries({ color: "#c084fc", lineWidth: 1, title: "MA20" });
+      const ma5 = chart.addLineSeries({ color: isWarm ? "#d97706" : "#facc15", lineWidth: 1, title: "MA5" });
+      const ma20 = chart.addLineSeries({ color: isWarm ? "#7e22ce" : "#c084fc", lineWidth: 1, title: "MA20" });
       ma5SeriesRef.current = ma5;
       ma20SeriesRef.current = ma20;
     }
@@ -211,9 +222,9 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
         chartInstanceRef.current = null;
       }
     };
-  }, [timeframe]);
+  }, [timeframe, isWarm]);
 
-  // 4. 更新圖表數據
+  // 4. 更新圖表數據 (確保時間戳嚴格遞增去重，避免分時 5m K 線重複時間戳導致圖表拋錯)
   useEffect(() => {
     if (!historyData || historyData.timestamp.length === 0 || !chartInstanceRef.current) return;
 
@@ -227,8 +238,13 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
     const candleData: CandlestickData[] = [];
     const lineData: LineData[] = [];
     const volData: HistogramData[] = [];
+    const keptIdx: number[] = [];
+    let lastTs = -Infinity;
 
     for (let i = 0; i < ts.length; i++) {
+      if (ts[i] <= lastTs) continue;
+      lastTs = ts[i];
+      keptIdx.push(i);
       const timeVal = ts[i] as any;
       if (timeframe === "1d") {
         lineData.push({ time: timeVal, value: closes[i] });
@@ -256,17 +272,19 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
 
       // 計算 MA5 與 MA20
       if (ma5SeriesRef.current && ma20SeriesRef.current) {
-        const ma5 = calcSMA(closes, 5);
-        const ma20 = calcSMA(closes, 20);
+        const cleanCloses = keptIdx.map((idx) => closes[idx]);
+        const ma5 = calcSMA(cleanCloses, 5);
+        const ma20 = calcSMA(cleanCloses, 20);
         const ma5Data: LineData[] = [];
         const ma20Data: LineData[] = [];
 
-        for (let i = 0; i < ts.length; i++) {
-          if (ma5[i] != null && !isNaN(ma5[i])) {
-            ma5Data.push({ time: ts[i] as any, value: Number(ma5[i].toFixed(2)) });
+        for (let k = 0; k < keptIdx.length; k++) {
+          const origIdx = keptIdx[k];
+          if (ma5[k] != null && !isNaN(ma5[k])) {
+            ma5Data.push({ time: ts[origIdx] as any, value: Number(ma5[k].toFixed(2)) });
           }
-          if (ma20[i] != null && !isNaN(ma20[i])) {
-            ma20Data.push({ time: ts[i] as any, value: Number(ma20[i].toFixed(2)) });
+          if (ma20[k] != null && !isNaN(ma20[k])) {
+            ma20Data.push({ time: ts[origIdx] as any, value: Number(ma20[k].toFixed(2)) });
           }
         }
         ma5SeriesRef.current.setData(ma5Data);
@@ -279,7 +297,7 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
     }
 
     chartInstanceRef.current.timeScale().fitContent();
-  }, [historyData, timeframe]);
+  }, [historyData, timeframe, isWarm]);
 
   // 目前選中的指數 Quote
   const currentQuote = useMemo(() => {
@@ -290,7 +308,7 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
       const len = closes.length;
       if (len > 0) {
         const cur = closes[len - 1];
-        const prev = len > 1 ? closes[len - 2] : cur;
+        const prev = timeframe === "1d" ? (q?.previousClose && q.previousClose > 0 ? q.previousClose : (closes[0] || cur)) : (len > 1 ? closes[len - 2] : cur);
         const chg = cur - prev;
         const chgPct = prev > 0 ? (chg / prev) * 100 : 0;
         const meta = GLOBAL_INDICES.find((m) => m.symbol === selectedSymbol);
@@ -363,8 +381,10 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
             disabled={refreshing}
             style={{
               display: "flex", alignItems: "center", gap: "6px",
-              padding: "7px 14px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.15)",
-              background: "rgba(255,255,255,0.06)", color: "var(--text-primary, #fff)",
+              padding: "7px 14px", borderRadius: "8px",
+              border: isWarm ? "1px solid rgba(140, 110, 80, 0.28)" : "1px solid rgba(255,255,255,0.15)",
+              background: isWarm ? "#ffffff" : "rgba(255,255,255,0.06)",
+              color: "var(--text-primary)",
               fontSize: "0.84rem", fontWeight: 600, cursor: refreshing ? "not-allowed" : "pointer"
             }}
           >
@@ -383,24 +403,26 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
       }}>
         {/* 1. 台股開盤風向標 (費半 + 台積 ADR) */}
         <div style={{
-          background: "rgba(30, 41, 59, 0.7)", border: "1px solid rgba(255,255,255,0.08)",
+          background: isWarm ? "#fffdf9" : "rgba(30, 41, 59, 0.7)",
+          border: isWarm ? "1px solid rgba(140, 110, 80, 0.22)" : "1px solid rgba(255,255,255,0.08)",
+          boxShadow: isWarm ? "0 2px 8px rgba(90, 60, 30, 0.06)" : undefined,
           borderRadius: "10px", padding: "12px 16px", display: "flex", flexDirection: "column", gap: "6px"
         }}>
-          <div style={{ fontSize: "0.8rem", color: "#94a3b8", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
+          <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
             <span>🇹🇼</span> 台股開盤聯動風向
           </div>
           <div style={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
-            <span style={{ fontSize: "0.88rem", color: "#e2e8f0" }}>
+            <span style={{ fontSize: "0.88rem", color: "var(--text-primary)", fontWeight: 600 }}>
               費半 {macroStats.sox ? `${macroStats.sox.changePct >= 0 ? "+" : ""}${macroStats.sox.changePct.toFixed(2)}%` : "-"}
             </span>
-            <span style={{ color: "rgba(255,255,255,0.2)" }}>｜</span>
-            <span style={{ fontSize: "0.88rem", color: "#e2e8f0" }}>
+            <span style={{ color: isWarm ? "rgba(120, 90, 60, 0.25)" : "rgba(255,255,255,0.2)" }}>｜</span>
+            <span style={{ fontSize: "0.88rem", color: "var(--text-primary)", fontWeight: 600 }}>
               台積ADR {macroStats.tsm ? `${macroStats.tsm.changePct >= 0 ? "+" : ""}${macroStats.tsm.changePct.toFixed(2)}%` : "-"}
             </span>
           </div>
           <div style={{
             fontSize: "0.76rem", fontWeight: 600,
-            color: (macroStats.sox?.changePct || 0) >= 0 ? "#ff5252" : "#4caf50"
+            color: (macroStats.sox?.changePct || 0) >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
           }}>
             {(macroStats.sox?.changePct || 0) >= 1.0
               ? "🚀 費半大漲，台股半導體族群開盤正面激勵"
@@ -412,46 +434,50 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
 
         {/* 2. 恐慌指數 VIX 水位 */}
         <div style={{
-          background: "rgba(30, 41, 59, 0.7)", border: "1px solid rgba(255,255,255,0.08)",
+          background: isWarm ? "#fffdf9" : "rgba(30, 41, 59, 0.7)",
+          border: isWarm ? "1px solid rgba(140, 110, 80, 0.22)" : "1px solid rgba(255,255,255,0.08)",
+          boxShadow: isWarm ? "0 2px 8px rgba(90, 60, 30, 0.06)" : undefined,
           borderRadius: "10px", padding: "12px 16px", display: "flex", flexDirection: "column", gap: "6px"
         }}>
-          <div style={{ fontSize: "0.8rem", color: "#94a3b8", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
+          <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
             <span>⚠️</span> 恐慌指數 VIX 水位診斷
           </div>
           <div style={{ display: "flex", alignItems: "baseline", gap: "8px" }}>
-            <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#f8fafc" }}>
+            <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "var(--text-primary)" }}>
               {macroStats.vix ? macroStats.vix.price.toFixed(2) : "--"}
             </span>
             <span style={{
               fontSize: "0.75rem", fontWeight: 700, padding: "2px 6px", borderRadius: "4px",
-              background: (macroStats.vix?.price || 0) < 20 ? "rgba(74, 222, 128, 0.15)" : (macroStats.vix?.price || 0) > 30 ? "rgba(239, 68, 68, 0.2)" : "rgba(250, 204, 21, 0.2)",
-              color: (macroStats.vix?.price || 0) < 20 ? "#4ade80" : (macroStats.vix?.price || 0) > 30 ? "#ef4444" : "#facc15"
+              background: (macroStats.vix?.price || 0) < 20 ? "rgba(22, 163, 74, 0.14)" : (macroStats.vix?.price || 0) > 30 ? "rgba(239, 68, 68, 0.18)" : "rgba(245, 158, 11, 0.18)",
+              color: (macroStats.vix?.price || 0) < 20 ? (isWarm ? "#15803d" : "#4ade80") : (macroStats.vix?.price || 0) > 30 ? "#dc2626" : (isWarm ? "#b45309" : "#facc15")
             }}>
               {(macroStats.vix?.price || 0) < 20 ? "🟢 樂觀偏多" : (macroStats.vix?.price || 0) > 30 ? "🔴 恐慌高壓" : "🟡 震盪戒備"}
             </span>
           </div>
-          <div style={{ fontSize: "0.74rem", color: "#cbd5e1" }}>
+          <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)" }}>
             {(macroStats.vix?.price || 0) < 20 ? "市場波動平緩，資金風險偏好充沛" : (macroStats.vix?.price || 0) > 30 ? "避險情緒急升，建議控管部位現金" : "市場不確定性升溫，多空角力加劇"}
           </div>
         </div>
 
         {/* 3. 美國 10 年期公債殖利率 */}
         <div style={{
-          background: "rgba(30, 41, 59, 0.7)", border: "1px solid rgba(255,255,255,0.08)",
+          background: isWarm ? "#fffdf9" : "rgba(30, 41, 59, 0.7)",
+          border: isWarm ? "1px solid rgba(140, 110, 80, 0.22)" : "1px solid rgba(255,255,255,0.08)",
+          boxShadow: isWarm ? "0 2px 8px rgba(90, 60, 30, 0.06)" : undefined,
           borderRadius: "10px", padding: "12px 16px", display: "flex", flexDirection: "column", gap: "6px"
         }}>
-          <div style={{ fontSize: "0.8rem", color: "#94a3b8", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
+          <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
             <span>💵</span> 美國 10 年期公債殖利率
           </div>
           <div style={{ display: "flex", alignItems: "baseline", gap: "8px" }}>
-            <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#f8fafc" }}>
+            <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "var(--text-primary)" }}>
               {macroStats.tnx ? `${macroStats.tnx.price.toFixed(2)}%` : "--"}
             </span>
-            <span style={{ fontSize: "0.75rem", color: (macroStats.tnx?.change || 0) >= 0 ? "#ff5252" : "#4caf50", fontWeight: 600 }}>
+            <span style={{ fontSize: "0.75rem", color: (macroStats.tnx?.change || 0) >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50"), fontWeight: 600 }}>
               {macroStats.tnx ? `${macroStats.tnx.change >= 0 ? "+" : ""}${macroStats.tnx.change.toFixed(2)}` : ""}
             </span>
           </div>
-          <div style={{ fontSize: "0.74rem", color: "#cbd5e1" }}>
+          <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)" }}>
             全球資金成本錨定指標（殖利率下滑有利科技股估值）
           </div>
         </div>
@@ -474,10 +500,12 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
             key={cat.id}
             onClick={() => setActiveCategory(cat.id)}
             style={{
-              padding: "6px 14px", borderRadius: "6px", border: "none", cursor: "pointer",
+              padding: "6px 14px", borderRadius: "6px",
+              border: isWarm && activeCategory !== cat.id ? "1px solid rgba(140, 110, 80, 0.22)" : "none",
+              cursor: "pointer",
               fontSize: "0.84rem", fontWeight: 700, whiteSpace: "nowrap",
-              background: activeCategory === cat.id ? "#2563eb" : "rgba(255,255,255,0.06)",
-              color: activeCategory === cat.id ? "#ffffff" : "#94a3b8",
+              background: activeCategory === cat.id ? "#2563eb" : (isWarm ? "#fffdf9" : "rgba(255,255,255,0.06)"),
+              color: activeCategory === cat.id ? "#ffffff" : "var(--text-muted)",
               transition: "all 0.15s ease",
             }}
           >
@@ -494,45 +522,47 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
         {loading
           ? Array.from({ length: 8 }).map((_, i) => (
               <div key={i} style={{
-                background: "rgba(255,255,255,0.03)", borderRadius: "8px", height: "100px",
-                border: "1px solid rgba(255,255,255,0.05)", animation: "pulse 1.5s infinite"
+                background: isWarm ? "rgba(140, 110, 80, 0.06)" : "rgba(255,255,255,0.03)", borderRadius: "8px", height: "100px",
+                border: isWarm ? "1px solid rgba(140, 110, 80, 0.16)" : "1px solid rgba(255,255,255,0.05)", animation: "pulse 1.5s infinite"
               }} />
             ))
           : filteredQuotes.map((q) => {
               const isSelected = q.symbol === selectedSymbol;
               const isUp = q.change >= 0;
+              const defaultBorder = isWarm ? "rgba(140, 110, 80, 0.2)" : "rgba(255,255,255,0.07)";
               return (
                 <div
                   key={q.symbol}
                   onClick={() => setSelectedSymbol(q.symbol)}
                   style={{
-                    background: isSelected ? "rgba(37, 99, 235, 0.12)" : "rgba(30, 41, 59, 0.5)",
-                    border: isSelected ? "1.5px solid #3b82f6" : "1px solid rgba(255,255,255,0.07)",
+                    background: isSelected ? (isWarm ? "rgba(37, 99, 235, 0.08)" : "rgba(37, 99, 235, 0.12)") : (isWarm ? "#fffdf9" : "rgba(30, 41, 59, 0.5)"),
+                    border: isSelected ? "1.5px solid #3b82f6" : `1px solid ${defaultBorder}`,
+                    boxShadow: isWarm ? "0 2px 6px rgba(90, 60, 30, 0.05)" : undefined,
                     borderRadius: "10px", padding: "10px 12px", cursor: "pointer",
                     transition: "all 0.15s ease", position: "relative",
                     display: "flex", flexDirection: "column", justifyContent: "space-between"
                   }}
                   onMouseEnter={(e) => {
-                    if (!isSelected) e.currentTarget.style.borderColor = "rgba(255,255,255,0.2)";
+                    if (!isSelected) e.currentTarget.style.borderColor = isWarm ? "rgba(140, 110, 80, 0.45)" : "rgba(255,255,255,0.2)";
                   }}
                   onMouseLeave={(e) => {
-                    if (!isSelected) e.currentTarget.style.borderColor = "rgba(255,255,255,0.07)";
+                    if (!isSelected) e.currentTarget.style.borderColor = defaultBorder;
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "4px" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                       <span style={{ fontSize: "1.1rem" }}>{q.flag}</span>
-                      <span style={{ fontSize: "0.82rem", fontWeight: 700, color: "#f8fafc" }}>
+                      <span style={{ fontSize: "0.82rem", fontWeight: 700, color: "var(--text-primary)" }}>
                         {q.name.split(" ")[0]}
                       </span>
                     </div>
-                    <span style={{ fontSize: "0.70rem", color: "#94a3b8", fontFamily: "monospace" }}>
+                    <span style={{ fontSize: "0.70rem", color: "var(--text-muted)", fontFamily: "monospace" }}>
                       {q.symbol}
                     </span>
                   </div>
 
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", margin: "4px 0" }}>
-                    <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#ffffff" }}>
+                    <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--text-primary)" }}>
                       {q.price <= 0
                         ? "--"
                         : q.price > 1000
@@ -542,7 +572,7 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
                     {q.price > 0 && (
                       <div style={{
                         fontSize: "0.78rem", fontWeight: 700,
-                        color: isUp ? "#ff5252" : "#4caf50",
+                        color: isUp ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50"),
                         display: "flex", alignItems: "center", gap: "2px"
                       }}>
                         <span>{isUp ? "▲" : "▼"}</span>
@@ -567,7 +597,7 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
                           return (
                             <polyline
                               fill="none"
-                              stroke={isUp ? "#ff5252" : "#4caf50"}
+                              stroke={isUp ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")}
                               strokeWidth="1.5"
                               strokeLinecap="round"
                               strokeLinejoin="round"
@@ -585,13 +615,16 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
 
       {/* ─── 主互動圖表區 (Interactive Chart Section) ────────────────────── */}
       <div style={{
-        background: "rgba(15, 23, 42, 0.7)", border: "1px solid rgba(255,255,255,0.08)",
+        background: isWarm ? "#fffdf9" : "rgba(15, 23, 42, 0.7)",
+        border: isWarm ? "1px solid rgba(140, 110, 80, 0.22)" : "1px solid rgba(255,255,255,0.08)",
+        boxShadow: isWarm ? "0 3px 12px rgba(90, 60, 30, 0.06)" : undefined,
         borderRadius: "12px", padding: "16px 20px", marginBottom: "20px"
       }}>
         {/* 圖表頂部操作列 */}
         <div style={{
           display: "flex", justifyContent: "space-between", alignItems: "center",
-          flexWrap: "wrap", gap: "12px", marginBottom: "14px", borderBottom: "1px solid rgba(255,255,255,0.06)",
+          flexWrap: "wrap", gap: "12px", marginBottom: "14px",
+          borderBottom: isWarm ? "1px solid rgba(140, 110, 80, 0.16)" : "1px solid rgba(255,255,255,0.06)",
           paddingBottom: "12px"
         }}>
           {currentQuote && (
@@ -599,20 +632,20 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
               <span style={{ fontSize: "1.4rem" }}>{currentQuote.flag}</span>
               <div>
                 <div style={{ display: "flex", alignItems: "baseline", gap: "8px" }}>
-                  <span style={{ fontSize: "1.15rem", fontWeight: 800, color: "#f8fafc" }}>
+                  <span style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--text-primary)" }}>
                     {currentQuote.name}
                   </span>
-                  <span style={{ fontSize: "0.82rem", color: "#94a3b8", fontFamily: "monospace" }}>
+                  <span style={{ fontSize: "0.82rem", color: "var(--text-muted)", fontFamily: "monospace" }}>
                     ({currentQuote.symbol})
                   </span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", marginTop: "2px" }}>
-                  <span style={{ fontSize: "1.1rem", fontWeight: 800, color: "#ffffff" }}>
+                  <span style={{ fontSize: "1.1rem", fontWeight: 800, color: "var(--text-primary)" }}>
                     {currentQuote.price > 1000 ? currentQuote.price.toLocaleString() : currentQuote.price.toFixed(2)}
                   </span>
                   <span style={{
                     fontSize: "0.82rem", fontWeight: 700,
-                    color: currentQuote.change >= 0 ? "#ff5252" : "#4caf50"
+                    color: currentQuote.change >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
                   }}>
                     {currentQuote.change >= 0 ? "+" : ""}{currentQuote.change.toFixed(2)} ({currentQuote.change >= 0 ? "+" : ""}{currentQuote.changePct.toFixed(2)}%)
                   </span>
@@ -623,7 +656,7 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
 
           {/* 時間週期切換與深度分析按鈕 */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <div style={{ display: "flex", background: "rgba(255,255,255,0.06)", borderRadius: "6px", padding: "2px" }}>
+            <div style={{ display: "flex", background: isWarm ? "rgba(140, 110, 80, 0.1)" : "rgba(255,255,255,0.06)", borderRadius: "6px", padding: "2px" }}>
               {(["1d", "1mo", "3mo", "6mo", "1y"] as Timeframe[]).map((tf) => (
                 <button
                   key={tf}
@@ -632,7 +665,7 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
                     padding: "4px 10px", borderRadius: "4px", border: "none", cursor: "pointer",
                     fontSize: "0.78rem", fontWeight: 700,
                     background: timeframe === tf ? "#2563eb" : "transparent",
-                    color: timeframe === tf ? "#fff" : "#94a3b8",
+                    color: timeframe === tf ? "#fff" : "var(--text-muted)",
                   }}
                 >
                   {tf === "1d" ? "分時" : tf === "1mo" ? "1月" : tf === "3mo" ? "3月" : tf === "6mo" ? "半年" : "1年"}
@@ -663,9 +696,9 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
           {historyLoading && (
             <div style={{
               position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
-              background: "rgba(15, 23, 42, 0.6)", zIndex: 10,
+              background: isWarm ? "rgba(246, 241, 232, 0.72)" : "rgba(15, 23, 42, 0.6)", zIndex: 10,
               display: "flex", alignItems: "center", justifyContent: "center",
-              fontSize: "0.9rem", color: "#38bdf8", fontWeight: 600
+              fontSize: "0.9rem", color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 600
             }}>
               載入 K 線圖表中...
             </div>

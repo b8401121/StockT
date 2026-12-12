@@ -61,6 +61,10 @@ export function getAnalysisSuggestions(
     return val !== null && val !== undefined && !isNaN(val) ? val : NaN;
   };
 
+  // 真實最新收盤價 (供均線、布林通道與 ATR 停損基準使用，絕不用均線冒充收盤價)
+  const realClose = latest(ind.close);
+  const closeVal = !isNaN(realClose) ? realClose : latest(ind.sma5);
+
   // 1. 長線趨勢 EMA50 vs EMA200
   const ema50 = latest(ind.ema50);
   const ema200 = latest(ind.ema200);
@@ -74,9 +78,8 @@ export function getAnalysisSuggestions(
     }
   } else {
     const sma20 = latest(ind.sma20);
-    const close = latest(ind.sma5); // 用sma5近似close
-    if (!isNaN(sma20)) {
-      if (close > sma20) {
+    if (!isNaN(sma20) && !isNaN(closeVal)) {
+      if (closeVal > sma20) {
         signals.push({ title: "短線趨勢：站上月線", desc: "目前股價大於20日均線，短線呈現多方優勢。", color: "#4caf50" });
         score += 1;
       } else {
@@ -86,21 +89,20 @@ export function getAnalysisSuggestions(
     }
   }
 
-  // 2. 布林通道
+  // 2. 布林通道 (以真實最新收盤價比對 20 日布林上下軌)
   const bbU = latest(ind.bbUpper);
   const bbL = latest(ind.bbLower);
   const bbM = latest(ind.bbMiddle);
-  // 用 ema50 作近似收盤
-  const closeApprox = !isNaN(ema50) ? ema50 : bbM;
-  if (!isNaN(bbU) && !isNaN(bbL)) {
+  const bbClose = !isNaN(closeVal) ? closeVal : bbM;
+  if (!isNaN(bbU) && !isNaN(bbL) && !isNaN(bbClose)) {
     const bbRange = bbU - bbL;
     if (bbRange > 0) {
-      const pos = ((closeApprox - bbL) / bbRange) * 100;
+      const pos = ((bbClose - bbL) / bbRange) * 100;
       if (pos > 100) {
-        signals.push({ title: "布林通道：股價突破上軌", desc: "目前股價處於超買區，短期可能有回檔壓力。", color: "#ff5252" });
+        signals.push({ title: "布林通道：股價突破上軌", desc: `目前股價 (${bbClose.toFixed(2)}) 突破布林上軌 (${bbU.toFixed(2)})，短線超買留意震盪。`, color: "#ff5252" });
         score -= 1;
       } else if (pos < 0) {
-        signals.push({ title: "✅ 布林通道：股價跌破下軌", desc: "目前股價處於超賣區，支撐力道增強，可關注反彈機會。", color: "#4caf50" });
+        signals.push({ title: "✅ 布林通道：股價跌破下軌", desc: `目前股價 (${bbClose.toFixed(2)}) 跌破布林下軌 (${bbL.toFixed(2)})，短線超賣可留意反彈。`, color: "#4caf50" });
         score += 1;
       } else {
         signals.push({ title: "💠 布林通道：通道內震盪", desc: `股價位於通道內，目前處於 ${pos.toFixed(1)}% 相對位置 (50%為中線)。`, color: "#90caf9" });
@@ -195,14 +197,14 @@ export function getAnalysisSuggestions(
     }
   }
 
-  // 9. ATR
+  // 9. ATR (以真實最新收盤價計算 2 倍 ATR 動態停損價)
   const atr = latest(ind.atr);
   const atrSlice = ind.atr.slice(Math.max(0, n - 20), n);
   const avgAtr = atrSlice.filter((v) => !isNaN(v)).reduce((a, b) => a + b, 0) / (atrSlice.filter((v) => !isNaN(v)).length || 1);
-  if (!isNaN(atr) && avgAtr > 0) {
-    const stopLoss = closeApprox - 2 * atr;
+  if (!isNaN(atr) && avgAtr > 0 && !isNaN(bbClose)) {
+    const stopLoss = Math.max(0, bbClose - 2 * atr);
     if (atr > avgAtr * 2.0) {
-      signals.push({ title: "💀 ATR：極端波動風險", desc: `ATR 值為 ${atr.toFixed(2)}，波動異常擴大。建議停損設於 ${stopLoss.toFixed(2)} (2倍ATR)。`, color: "#ff5252" });
+      signals.push({ title: "💀 ATR：極端波動風險", desc: `ATR 值為 ${atr.toFixed(2)}，波動異常擴大。建議停損設於 ${stopLoss.toFixed(2)} (現價 - 2倍ATR)。`, color: "#ff5252" });
       score -= 1;
     } else if (atr > avgAtr * 1.5) {
       signals.push({ title: "⚠️ ATR：波動性增加", desc: `ATR 值為 ${atr.toFixed(2)}，行情可能即將發動。建議停損設於 ${stopLoss.toFixed(2)}。`, color: "#ffff00" });

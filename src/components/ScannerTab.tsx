@@ -163,6 +163,7 @@ function evaluateStockForMode(
   if (mode === "buy") {
     let score = 0;
     const reasons: string[] = [];
+    const fs = computeFundamentalScore(info);
 
     if (hasTechKlines && ohlcv) {
       const ind = calculateAllIndicators(ohlcv);
@@ -179,7 +180,6 @@ function evaluateStockForMode(
         reasons.push(`盤面收紅 +${changePct.toFixed(2)}%`);
       }
 
-      const fs = computeFundamentalScore(info);
       if (fs.score >= 3) {
         score += 1.0;
         reasons.push(`基本面優良(${getFsGrade(fs.score)})`);
@@ -204,7 +204,6 @@ function evaluateStockForMode(
         reasons.push(`收紅上漲 +${changePct.toFixed(2)}%`);
       }
 
-      const fs = computeFundamentalScore(info);
       if (fs.score >= 4) {
         score += 2.0;
         reasons.push(`基本面頂級 (${getFsGrade(fs.score)})`);
@@ -242,6 +241,7 @@ function evaluateStockForMode(
         aiWinRate: aiAlpha.winRatePct,
         aiConviction: aiAlpha.convictionTier,
         desc: reasons.join("、"),
+        fundScore: fs.score,
         mode,
       };
     }
