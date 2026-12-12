@@ -1403,13 +1403,16 @@ async function refreshLiveMarketQuotes(): Promise<void> {
     }
 
     case "fetch_news": {
-      const q = String(args?.query || "台股").trim();
-      const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
+      const rawQ = String(args?.query || "台股").trim();
+      const cleanQ = rawQ.replace(/\([^)]*\)/g, "").replace(/\.(TW|TWO)$/i, "").trim() || rawQ;
+      const rawSym = String(args?.symbol || "").trim().toUpperCase();
+      const numId = (rawSym || rawQ).split(".")[0].replace(/[^0-9]/g, "");
+      const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQ)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
 
-      // 1. 優先透過 rss2json 解析 Google News 台灣中文 RSS（原生支援瀏覽器 CORS）
+      // 1. 優先透過 rss2json 解析 Google News 台灣中文 RSS（直接顯示 Google 搜尋到的真實新聞標題與連結）
       try {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 7500);
+        const tid = setTimeout(() => ctrl.abort(), 6500);
         const res = await fetch(
           `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssUrl)}`,
           { signal: ctrl.signal }
@@ -1430,35 +1433,68 @@ async function refreshLiveMarketQuotes(): Promise<void> {
         }
       } catch {}
 
-      // 2. 備援：透過 allorigins 抓取原始 Google News RSS XML 並以 DOMParser 解析
-      try {
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 7500);
-        const res = await fetch(
-          `https://api.allorigins.win/raw?url=${encodeURIComponent(rssUrl)}`,
-          { signal: ctrl.signal }
-        );
-        clearTimeout(tid);
-        if (res.ok) {
-          const xmlText = await res.text();
-          if (xmlText && xmlText.includes("<item>")) {
-            const doc = new DOMParser().parseFromString(xmlText, "text/xml");
-            const nodes = Array.from(doc.querySelectorAll("item")).slice(0, 8);
-            const parsed = nodes
-              .map((node) => ({
-                title: (node.querySelector("title")?.textContent || "").trim(),
-                link: (node.querySelector("link")?.textContent || "").trim(),
-              }))
-              .filter((it) => it.title && /^https?:\/\//i.test(it.link));
+      // 2. 高可靠備援：透過 r.jina.ai 抓取 Yahoo 奇摩股市個股新聞頁（涵蓋上市/上櫃/興櫃/ETF/大盤，100% 支援瀏覽器 CORS）
+      if (rawSym) {
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 8500);
+          const yahooTwNewsUrl = `https://r.jina.ai/https://tw.stock.yahoo.com/quote/${encodeURIComponent(rawSym)}/news`;
+          const res = await fetch(yahooTwNewsUrl, { signal: ctrl.signal });
+          clearTimeout(tid);
+          if (res.ok) {
+            const md = await res.text();
+            const linkRe = /\[([^\]]{6,240})\]\((https:\/\/tw\.stock\.yahoo\.com\/news\/[^)\s]+)\)/g;
+            const seen = new Set<string>();
+            const parsed: { title: string; link: string }[] = [];
+            let m: RegExpExecArray | null;
+            while ((m = linkRe.exec(md)) !== null && parsed.length < 8) {
+              const title = m[1].replace(/\s+/g, " ").trim();
+              const link = m[2].trim();
+              if (!title || title.startsWith("Image") || seen.has(link)) continue;
+              seen.add(link);
+              parsed.push({ title, link });
+            }
             if (parsed.length > 0) return parsed as unknown as T;
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
-      // 3. 備援：透過 CORS 代理查詢 Yahoo Finance 真實新聞 API
+      // 3. 備援：透過 FinMind 官方台股新聞 API（原生支援 CORS 免代理）
+      if (numId.length >= 4 && numId.length <= 6) {
+        try {
+          const startDate = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+          const fmUrl = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockNews&data_id=${encodeURIComponent(numId)}&start_date=${startDate}`;
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 6500);
+          const res = await fetch(fmUrl, { signal: ctrl.signal });
+          clearTimeout(tid);
+          if (res.ok) {
+            const fmJson = await res.json();
+            if (Array.isArray(fmJson?.data) && fmJson.data.length > 0) {
+              const seen = new Set<string>();
+              const parsed = [...fmJson.data]
+                .reverse()
+                .map((it: any) => ({
+                  title: String(it?.title || "").trim(),
+                  link: String(it?.link || "").trim(),
+                }))
+                .filter((it) => {
+                  if (!it.title || !/^https?:\/\//i.test(it.link) || seen.has(it.link)) return false;
+                  seen.add(it.link);
+                  return true;
+                })
+                .slice(0, 8);
+              if (parsed.length > 0) return parsed as unknown as T;
+            }
+          }
+        } catch {}
+      }
+
+      // 4. 備援：透過 CORS 代理查詢 Yahoo Finance 真實新聞 API（適用於美股與全球指數）
       try {
-        const yfUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&newsCount=8&quotesCount=0&lang=zh-Hant-TW&region=TW`;
-        const yfJson = await fetchCorsJson(yfUrl, 7500);
+        const yfQuery = rawSym || cleanQ;
+        const yfUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(yfQuery)}&newsCount=8&quotesCount=0&lang=zh-Hant-TW&region=TW`;
+        const yfJson = await fetchCorsJson(yfUrl, 7000);
         if (Array.isArray(yfJson?.news) && yfJson.news.length > 0) {
           const parsed = yfJson.news
             .slice(0, 8)

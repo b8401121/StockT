@@ -1,4 +1,4 @@
-import { invoke } from "../utils/platform";
+import { invoke, isTauri } from "../utils/platform";
 
 export interface NewsItem {
   title: string;
@@ -6,8 +6,12 @@ export interface NewsItem {
 }
 
 export class NewsService {
-  async getNews(query: string): Promise<NewsItem[]> {
-    return await invoke<NewsItem[]>("fetch_news", { query });
+  async getNews(query: string, symbol?: string): Promise<NewsItem[]> {
+    const cleanQuery = (query || "").replace(/\([^)]*\)/g, "").replace(/\.(TW|TWO)$/i, "").trim() || query;
+    if (isTauri()) {
+      return await invoke<NewsItem[]>("fetch_news", { query: cleanQuery });
+    }
+    return await invoke<NewsItem[]>("fetch_news", { query: cleanQuery, symbol });
   }
 }
 

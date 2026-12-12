@@ -522,7 +522,7 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
       // 抓新聞
       const searchName = stockInfo.name || target.split(".")[0];
       setNewsLoading(true);
-      newsService.getNews(searchName)
+      newsService.getNews(searchName, stockInfo.symbol || target)
         .then((n) => setNews(n))
         .catch(() => {})
         .finally(() => setNewsLoading(false));
