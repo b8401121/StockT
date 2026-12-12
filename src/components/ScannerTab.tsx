@@ -1,18 +1,22 @@
 import { AddToWatchlistBtn } from "./AddToWatchlistBtn";
 import React, { useCallback, useRef, useState } from "react";
-import { invoke } from "../utils/platform";
+import { invoke, isTauri, mkMops, mkYahoo } from "../utils/platform";
 import { calculateAllIndicators, OhlcvData } from "../utils/indicators";
 import { calcTechScanScore, computeFundamentalScore, getFsGrade } from "../utils/analysis";
 import { exportToHtmlFile } from "../utils/exportHtml";
-import { evaluateAIAlpha } from "../utils/aiAlphaModel";
+import { evaluateAIAlpha, metricVal } from "../utils/aiAlphaModel";
+import { stockService } from "../services/stockService";
+import twseFundamentals from "../utils/twse_mops_fundamentals.json";
 import { HardwareBadge } from "./HardwareBadge";
 import { useAppTheme } from "../utils/theme";
+import { getCachedStocks, subscribeStocks, StockEntry } from "../utils/stocks";
 
 interface ScanResult {
   symbol: string;
   name: string;
   score: string;
   numericScore: number;
+  techScore?: number;
   compositeScore?: number;
   desc: string;
   aiWinRate?: number;
@@ -24,9 +28,10 @@ interface ScanResult {
 }
 
 const MARKETS = [
-  { label: "全部上市+上櫃", value: "ALL" },
+  { label: "全部上市+上櫃+興櫃", value: "ALL" },
   { label: "全部上市股 (.TW)", value: "TW" },
   { label: "全部上櫃股 (.TWO)", value: "TWO" },
+  { label: "全部興櫃股", value: "EMG" },
   { label: "ETF/指數基金 (00xx)", value: "00" },
   { label: "半導體/建造/資服 (30~36xx)", value: "3A" },
   { label: "光電/網路/通信 (37~38xx)", value: "3B" },
@@ -36,10 +41,9 @@ const MARKETS = [
   { label: "化學/玻璃/鋼鐵 (17~19xx)", value: "1B" },
   { label: "服務/觀光/貿易 (50~59xx)", value: "5A" },
   { label: "其他/小型股 (60~69xx)", value: "6A" },
+  { label: "新興/興櫃與7xxx (70~79xx)", value: "7A" },
   { label: "生技/其他 (80~99xx)", value: "8A" },
 ];
-
-import { getCachedStocks, subscribeStocks, StockEntry } from "../utils/stocks";
 
 let STOCK_DB: StockEntry[] = getCachedStocks();
 subscribeStocks((stocks) => {
@@ -48,26 +52,34 @@ subscribeStocks((stocks) => {
 
 function isCommonStockOrValidEtf(symbol: string, market: string): boolean {
   const code = symbol.split(".")[0];
-  // 排除權證 (6碼數字、含英文字母、或 03/04/05/06/07/08/70/71/72/73 開頭之衍生性商品)
+  // 排除權證 (6碼數字或含英文字母)
   if (code.length > 5 || /[a-zA-Z]/.test(code)) return false;
   if (/^\d{6}$/.test(code)) return false;
-  if (/^(03|04|05|06|07|08|70|71|72|73)\d+/.test(code) && !code.startsWith("00")) return false;
 
   if (market === "00") {
     return /^00\d{2,4}$/.test(code);
   }
-  // 純 4 碼上市/上櫃現貨個股
+  // 純 4 碼上市/上櫃/興櫃現貨個股
   return /^\d{4}$/.test(code);
 }
 
-function getSymbolsByMarket(market: string): string[] {
-  if (!STOCK_DB.length) return ["2330.TW", "0050.TW", "2317.TW", "2412.TW", "2308.TW"];
+function getStockEntriesByMarket(market: string): StockEntry[] {
+  if (!STOCK_DB.length) {
+    return [
+      { symbol: "2330.TW", name: "台積電", market: "上市" },
+      { symbol: "0050.TW", name: "元大台灣50", market: "上市" },
+      { symbol: "2317.TW", name: "鴻海", market: "上市" },
+      { symbol: "2412.TW", name: "中華電", market: "上市" },
+      { symbol: "2308.TW", name: "台達電", market: "上市" },
+    ];
+  }
   return STOCK_DB.filter((s) => {
     if (!isCommonStockOrValidEtf(s.symbol, market)) return false;
     const code = s.symbol.split(".")[0];
     if (market === "ALL") return true;
     if (market === "TW") return s.symbol.endsWith(".TW");
-    if (market === "TWO") return s.symbol.endsWith(".TWO");
+    if (market === "TWO") return s.symbol.endsWith(".TWO") && s.market !== "興櫃";
+    if (market === "EMG") return s.market === "興櫃";
     if (market === "00") return code.startsWith("00");
     const n = parseInt(code, 10);
     if (isNaN(n)) return false;
@@ -79,9 +91,370 @@ function getSymbolsByMarket(market: string): string[] {
     if (market === "4A") return n >= 4100 && n < 5000;
     if (market === "5A") return n >= 5000 && n < 6000;
     if (market === "6A") return n >= 6000 && n < 7000;
+    if (market === "7A") return n >= 7000 && n < 8000;
     if (market === "8A") return n >= 8000;
     return false;
-  }).map((s) => s.symbol);
+  });
+}
+
+function safeNum(v: any): number | undefined {
+  if (v == null || v === "Infinity" || v === "-Infinity" || v === "NaN" || v === "") return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function buildWebBaseInfo(entry: StockEntry, fundamentalsMap: Record<string, any>): any {
+  const code = entry.symbol.split(".")[0];
+  const p = fundamentalsMap[code] || {};
+  const baseCurP = safeNum(p.close_price ?? p.current_price ?? p.c);
+  const basePrevP =
+    safeNum(p.previous_close) ??
+    (baseCurP != null && safeNum(p.change) != null ? baseCurP - safeNum(p.change)! : baseCurP);
+
+  const dyRaw =
+    safeNum(p.dividend_yield) ??
+    (safeNum(p.dividend_yield_pct) != null ? safeNum(p.dividend_yield_pct)! / 100 : undefined);
+
+  return {
+    symbol: entry.symbol,
+    name: p.name || entry.name || code,
+    current_price: baseCurP != null && baseCurP > 0 ? mkMops(baseCurP) : undefined,
+    previous_close: basePrevP != null && basePrevP > 0 ? mkMops(basePrevP) : undefined,
+    pe: safeNum(p.pe) != null ? mkMops(safeNum(p.pe)!) : undefined,
+    tw_pe: safeNum(p.tw_pe ?? p.pe) != null ? mkMops(safeNum(p.tw_pe ?? p.pe)!) : undefined,
+    pb: safeNum(p.pb) != null ? mkMops(safeNum(p.pb)!) : undefined,
+    dividend_yield: dyRaw != null ? mkMops(dyRaw) : undefined,
+    eps: safeNum(p.eps) != null ? mkMops(safeNum(p.eps)!) : undefined,
+    roe: safeNum(p.roe) != null ? mkMops(safeNum(p.roe)!) : undefined,
+    profit_margins: safeNum(p.profit_margins) != null ? mkMops(safeNum(p.profit_margins)!) : undefined,
+    gross_margins: safeNum(p.gross_margins) != null ? mkMops(safeNum(p.gross_margins)!) : undefined,
+    operating_margins: safeNum(p.operating_margins) != null ? mkMops(safeNum(p.operating_margins)!) : undefined,
+    revenue_growth: safeNum(p.revenue_growth) != null ? mkMops(safeNum(p.revenue_growth)!) : undefined,
+    earnings_growth: safeNum(p.earnings_growth) != null ? mkMops(safeNum(p.earnings_growth)!) : undefined,
+    debt_to_equity: safeNum(p.debt_to_equity) != null ? mkMops(safeNum(p.debt_to_equity)!) : undefined,
+    current_ratio: safeNum(p.current_ratio) != null ? mkMops(safeNum(p.current_ratio)!) : undefined,
+    quick_ratio: safeNum(p.quick_ratio) != null ? mkMops(safeNum(p.quick_ratio)!) : undefined,
+    free_cashflow: safeNum(p.free_cashflow) != null ? mkMops(safeNum(p.free_cashflow)!) : undefined,
+    operating_cashflow: safeNum(p.operating_cashflow) != null ? mkMops(safeNum(p.operating_cashflow)!) : undefined,
+    market_cap: safeNum(p.market_cap) != null ? mkMops(safeNum(p.market_cap)!) : undefined,
+  };
+}
+
+function evaluateStockForMode(
+  data: { info: any; ohlcv?: OhlcvData | null },
+  mode: "buy" | "value" | "landmine" | "short"
+): ScanResult | null {
+  const ohlcv = data.ohlcv;
+  const info = data.info;
+  if (!info?.symbol) return null;
+
+  const name = info.name || info.symbol;
+  const closes = ohlcv?.close || [];
+  const lastClose = closes.length >= 1 ? closes[closes.length - 1] : 0;
+  const prevCloseBar = closes.length >= 2 ? closes[closes.length - 2] : lastClose;
+
+  const curP = metricVal(info.current_price) ?? (lastClose > 0 ? lastClose : 0);
+  const prevP = metricVal(info.previous_close) ?? (prevCloseBar > 0 ? prevCloseBar : curP);
+  const changePct = prevP > 0 && curP > 0 ? ((curP - prevP) / prevP) * 100 : 0;
+
+  const aiAlpha = evaluateAIAlpha(info, curP, prevP, ohlcv || null);
+  const hasTechKlines = Boolean(ohlcv && closes.length >= 20);
+
+  if (mode === "buy") {
+    let score = 0;
+    const reasons: string[] = [];
+
+    if (hasTechKlines && ohlcv) {
+      const ind = calculateAllIndicators(ohlcv);
+      const n = closes.length - 1;
+      const techRes = calcTechScanScore(ind, n);
+      score = Math.max(0, techRes.score);
+      reasons.push(...techRes.reasons);
+
+      if (changePct >= 2.0) {
+        score += 1.5;
+        reasons.push(`強勢起漲 +${changePct.toFixed(2)}%`);
+      } else if (changePct > 0) {
+        score += 0.5;
+        reasons.push(`盤面收紅 +${changePct.toFixed(2)}%`);
+      }
+
+      const fs = computeFundamentalScore(info);
+      if (fs.score >= 3) {
+        score += 1.0;
+        reasons.push(`基本面優良(${getFsGrade(fs.score)})`);
+      }
+      if (aiAlpha.winRatePct >= 62) {
+        score += 1.2;
+        reasons.push(`AI強勢勝率(${aiAlpha.winRatePct.toFixed(1)}%)`);
+      } else if (aiAlpha.winRatePct >= 56) {
+        score += 0.6;
+        reasons.push(`AI穩健勝率(${aiAlpha.winRatePct.toFixed(1)}%)`);
+      }
+    } else {
+      // 快速/無長K線多因子評估
+      if (changePct >= 3.0) {
+        score += 2.0;
+        reasons.push(`強勢起漲 +${changePct.toFixed(2)}%`);
+      } else if (changePct >= 1.0) {
+        score += 1.2;
+        reasons.push(`盤面走揚 +${changePct.toFixed(2)}%`);
+      } else if (changePct > 0) {
+        score += 0.6;
+        reasons.push(`收紅上漲 +${changePct.toFixed(2)}%`);
+      }
+
+      const fs = computeFundamentalScore(info);
+      if (fs.score >= 4) {
+        score += 2.0;
+        reasons.push(`基本面頂級 (${getFsGrade(fs.score)})`);
+      } else if (fs.score >= 2) {
+        score += 1.0;
+        reasons.push(`基本面穩健 (${getFsGrade(fs.score)})`);
+      }
+
+      const roeVal = metricVal(info.roe);
+      if (roeVal != null && roeVal >= 0.12) {
+        score += 1.0;
+        reasons.push(`高ROE (${(roeVal * 100).toFixed(1)}%)`);
+      }
+      const revVal = metricVal(info.revenue_growth);
+      if (revVal != null && revVal >= 0.08) {
+        score += 0.8;
+        reasons.push(`營收成長 YoY +${(revVal * 100).toFixed(1)}%`);
+      }
+
+      if (aiAlpha.winRatePct >= 62) {
+        score += 1.2;
+        reasons.push(`AI強勢勝率 (${aiAlpha.winRatePct.toFixed(1)}%)`);
+      } else if (aiAlpha.winRatePct >= 56) {
+        score += 0.6;
+        reasons.push(`AI穩健勝率 (${aiAlpha.winRatePct.toFixed(1)}%)`);
+      }
+    }
+
+    if (score >= 1.0 && reasons.length >= 1) {
+      return {
+        symbol: info.symbol,
+        name,
+        score: `+${score.toFixed(1)}分`,
+        numericScore: score,
+        aiWinRate: aiAlpha.winRatePct,
+        aiConviction: aiAlpha.convictionTier,
+        desc: reasons.join("、"),
+        mode,
+      };
+    }
+    return null;
+  }
+
+  if (mode === "value") {
+    const fsResult = computeFundamentalScore(info);
+    const fsScore = fsResult.score;
+    let techScore = 0;
+    if (hasTechKlines && ohlcv) {
+      const ind = calculateAllIndicators(ohlcv);
+      const n = closes.length - 1;
+      const techRes = calcTechScanScore(ind, n);
+      techScore = techRes.score;
+    } else {
+      techScore = changePct < 0 ? -1.0 : 0.5;
+    }
+
+    const pe = metricVal(info.tw_pe ?? info.pe);
+    const pb = metricVal(info.pb);
+    const dyRaw = metricVal(info.dividend_yield);
+    const dy = dyRaw != null ? (dyRaw > 1 ? dyRaw / 100 : dyRaw) : undefined;
+
+    const hasLowPe = pe != null && pe > 0 && pe <= 20;
+    const hasLowPb = pb != null && pb > 0 && pb <= 2.5;
+    const hasHighDy = dy != null && dy >= 0.04;
+
+    if (fsScore >= 4 && (hasLowPe || hasLowPb || hasHighDy)) {
+      let valueBonus = 0;
+      const valTags: string[] = [];
+      if (hasLowPe && pe != null) {
+        valueBonus += pe <= 15 ? 1.5 : 0.8;
+        valTags.push(`PE ${pe.toFixed(1)}倍`);
+      }
+      if (hasLowPb && pb != null) {
+        valueBonus += pb <= 1.5 ? 1.0 : 0.5;
+        valTags.push(`PB ${pb.toFixed(2)}`);
+      }
+      if (hasHighDy && dy != null) {
+        valueBonus += dy >= 0.05 ? 1.2 : 0.6;
+        valTags.push(`殖利率 ${(dy * 100).toFixed(1)}%`);
+      }
+
+      const passedItems = fsResult.passed.map(([label]) => label);
+      const desc = `【估值便宜】${valTags.join(" / ")}｜基本面 ${getFsGrade(fsScore)}(${fsScore}分)：${passedItems.slice(0, 3).join("、") || "財務健全"}`;
+      const composite = fsScore + valueBonus - Math.min(techScore, 3);
+      return {
+        symbol: info.symbol,
+        name,
+        score: `基本: ${fsScore} | 技術: ${techScore.toFixed(1)}`,
+        numericScore: techScore,
+        techScore,
+        compositeScore: composite,
+        aiWinRate: aiAlpha.winRatePct,
+        aiConviction: aiAlpha.convictionTier,
+        desc,
+        fundScore: fsScore,
+        mode,
+      };
+    }
+    return null;
+  }
+
+  if (mode === "landmine") {
+    const fsResult = computeFundamentalScore(info);
+    const fsScore = fsResult.score;
+    const lmFundRisks: string[] = [];
+    if (fsScore <= -1) {
+      const failedItems = fsResult.failed.map(([, reason]) => reason);
+      lmFundRisks.push(`財務警示：${getFsGrade(fsScore)}(分數:${fsScore}) ${failedItems.slice(0, 2).join("、")}`);
+    }
+    const roeVal = metricVal(info.roe);
+    if (roeVal != null && roeVal < 0) lmFundRisks.push(`ROE為負(${(roeVal * 100).toFixed(1)}%)`);
+    const pmVal = metricVal(info.profit_margins);
+    if (pmVal != null && pmVal < 0) lmFundRisks.push(`淨利虧損(${(pmVal * 100).toFixed(1)}%)`);
+    const deVal = metricVal(info.debt_to_equity);
+    if (deVal != null && deVal > 250) lmFundRisks.push(`高負債比(${deVal.toFixed(0)}%)`);
+
+    let techRisks: string[] = [];
+    let techScore = 0;
+    if (hasTechKlines && ohlcv) {
+      const ind = calculateAllIndicators(ohlcv);
+      const n = closes.length - 1;
+      const techRes = calcTechScanScore(ind, n);
+      techRisks = techRes.risks;
+      techScore = techRes.score;
+    }
+
+    if (lmFundRisks.length >= 1 || techRisks.length >= 2 || techScore <= -2) {
+      return {
+        symbol: info.symbol,
+        name,
+        score: `地雷風險: ${lmFundRisks.length + techRisks.length}項`,
+        numericScore: techScore <= 0 ? techScore : -1,
+        techScore,
+        compositeScore: -(lmFundRisks.length * 1.5 + techRisks.length),
+        aiWinRate: aiAlpha.winRatePct,
+        aiConviction: aiAlpha.convictionTier,
+        desc: [...techRisks, ...lmFundRisks].join("、") || "綜合風險警示",
+        techRisks,
+        fundRisks: lmFundRisks,
+        fundScore: fsScore,
+        mode,
+      };
+    }
+    return null;
+  }
+
+  // mode === "short"
+  const fsResult = computeFundamentalScore(info);
+  const fsScore = fsResult.score;
+  const shortReasons: string[] = [];
+  let shortScore = 0;
+  let techScore = 0;
+  let techRisks: string[] = [];
+
+  if (hasTechKlines && ohlcv) {
+    const ind = calculateAllIndicators(ohlcv);
+    const n = closes.length - 1;
+    const techRes = calcTechScanScore(ind, n);
+    techScore = techRes.score;
+    techRisks = techRes.risks;
+
+    if (techRes.score < 0) {
+      shortScore += Math.abs(techRes.score);
+    }
+    if (techRes.risks.length > 0) {
+      shortReasons.push(...techRes.risks);
+      shortScore += techRes.risks.length * 0.6;
+    }
+  }
+
+  // 軋空防護：必須具備明確技術轉弱 / 盤中重挫，或基本面極差卻異常虛漲
+  const hasBearishTech = techScore < 0 || techRisks.length >= 1 || changePct <= -1.5;
+  const isWeakFundamentalSpike = changePct > 2.0 && fsScore <= -2;
+  if (!hasBearishTech && !isWeakFundamentalSpike) {
+    return null;
+  }
+
+  // 技術弱勢下跌動能
+  if (changePct <= -2.0) {
+    shortScore += 1.5;
+    shortReasons.push(`弱勢重挫 ${changePct.toFixed(2)}%`);
+  } else if (changePct < 0) {
+    shortScore += 0.8;
+    shortReasons.push(`盤面走弱 ${changePct.toFixed(2)}%`);
+  } else if (isWeakFundamentalSpike) {
+    shortScore += 1.8;
+    shortReasons.push(`基本面劣質逆勢虛漲 +${changePct.toFixed(2)}%(留意逢高轉弱)`);
+  }
+
+  // 基本面劣質放空加分
+  if (fsScore <= -2) {
+    shortScore += 2.0;
+    shortReasons.push(`基本面極度劣質(${getFsGrade(fsScore)})`);
+  } else if (fsScore <= 0) {
+    shortScore += 1.0;
+    shortReasons.push(`基本面偏弱(${getFsGrade(fsScore)})`);
+  }
+
+  const roeVal = metricVal(info.roe);
+  if (roeVal != null && roeVal < 0) {
+    shortScore += 1.2;
+    shortReasons.push(`ROE虧損(${(roeVal * 100).toFixed(1)}%)`);
+  }
+
+  const pmVal = metricVal(info.profit_margins);
+  if (pmVal != null && pmVal < 0) {
+    shortScore += 1.0;
+    shortReasons.push(`淨利率為負(${(pmVal * 100).toFixed(1)}%)`);
+  }
+
+  const deVal = metricVal(info.debt_to_equity);
+  if (deVal != null && deVal > 200) {
+    shortScore += 1.0;
+    shortReasons.push(`高負債比(${deVal.toFixed(0)}%)`);
+  }
+
+  // AI 偏空避險 (對齊 Walk-Forward Isotonic 校準勝率分位)
+  if (aiAlpha.winRatePct <= 49) {
+    shortScore += 1.5;
+    shortReasons.push(`AI量化評估偏空(勝率${aiAlpha.winRatePct.toFixed(1)}%)`);
+  } else if (aiAlpha.winRatePct <= 52) {
+    shortScore += 0.8;
+  }
+
+  if (shortScore >= 2.2 && shortReasons.length >= 1) {
+    return {
+      symbol: info.symbol,
+      name,
+      score: `放空評級: +${shortScore.toFixed(1)}`,
+      numericScore: shortScore,
+      techScore,
+      compositeScore: shortScore,
+      aiWinRate: aiAlpha.winRatePct,
+      aiConviction: aiAlpha.convictionTier,
+      desc: shortReasons.join("、"),
+      fundScore: fsScore,
+      mode,
+    };
+  }
+  return null;
+}
+
+function sortScanResults(scanResults: ScanResult[], mode: "buy" | "value" | "landmine" | "short") {
+  if (mode === "landmine") {
+    scanResults.sort((a, b) => (a.compositeScore ?? 0) - (b.compositeScore ?? 0));
+  } else if (mode === "value" || mode === "short") {
+    scanResults.sort((a, b) => (b.compositeScore ?? 0) - (a.compositeScore ?? 0));
+  } else {
+    scanResults.sort((a, b) => b.numericScore - a.numericScore);
+  }
 }
 
 export const ScannerTab: React.FC<{ onAnalyze?: (sym: string) => void }> = ({ onAnalyze }) => {
@@ -95,277 +468,163 @@ export const ScannerTab: React.FC<{ onAnalyze?: (sym: string) => void }> = ({ on
   const cancelRef = useRef(false);
 
   const startScan = useCallback(async (mode: "buy" | "value" | "landmine" | "short") => {
-    const symbols = getSymbolsByMarket(market);
-    if (!symbols.length) return;
+    let entries = getStockEntriesByMarket(market);
+    if (mode === "short") {
+      // 放空機會排除不可一般融券放空的興櫃股與 ETF
+      entries = entries.filter((s) => s.market !== "興櫃" && !s.symbol.split(".")[0].startsWith("00"));
+    }
+    if (!entries.length) {
+      setResults([]);
+      setProgressMsg(mode === "short" ? "此掃描範圍無可融券放空標的（已自動排除興櫃與 ETF）" : "此掃描範圍無符合股票");
+      return;
+    }
 
     setScanning(true);
     cancelRef.current = false;
     setResults([]);
     setProgress(0);
 
-    const total = symbols.length;
-    const BATCH = 32;
     const scanResults: ScanResult[] = [];
 
-    for (let i = 0; i < total; i += BATCH) {
-      if (cancelRef.current) break;
-      const chunk = symbols.slice(i, Math.min(i + BATCH, total));
-      setProgressMsg(`正在即時掃描分析 ${i + 1}~${Math.min(i + BATCH, total)} / ${total} 檔...`);
-      setProgress(Math.floor((i / total) * 100));
-      await new Promise((r) => setTimeout(r, 25));
+    if (isTauri()) {
+      // ─── 桌面版：原生全並行抓取完整 1 年 K 線與基本面 ───
+      const symbols = entries.map((e) => e.symbol);
+      const total = symbols.length;
+      const BATCH = 12;
 
-      try {
-        const isFull = mode === "landmine" || mode === "short" || mode === "value";
-        const apiName = isFull ? "fetch_batch_stock_data_full" : "fetch_batch_stock_data";
-        const apiArgs = isFull ? { symbols: chunk, range: "1y" } : { symbols: chunk };
-        const dataList: any[] = await invoke(apiName, apiArgs);
-        for (const data of dataList) {
-          if (cancelRef.current) break;
-          const ohlcv: OhlcvData = data.ohlcv;
-          const name = data.info.name || data.info.symbol;
-          const curP = data.info.current_price || 0;
-          const prevP = data.info.previous_close || curP;
-          const changePct = prevP > 0 ? ((curP - prevP) / prevP) * 100 : 0;
+      for (let i = 0; i < total; i += BATCH) {
+        if (cancelRef.current) break;
+        const chunk = symbols.slice(i, Math.min(i + BATCH, total));
+        setProgressMsg(`正在即時掃描分析 ${i + 1}~${Math.min(i + BATCH, total)} / ${total} 檔...`);
+        setProgress(Math.floor((i / total) * 100));
+        await new Promise((r) => setTimeout(r, 20));
 
-          const aiAlpha = evaluateAIAlpha(data.info, curP, prevP, ohlcv);
+        try {
+          const dataList: any[] = await invoke("fetch_batch_stock_data_full", { symbols: chunk, range: "1y" });
+          for (const data of dataList) {
+            if (cancelRef.current) break;
+            const res = evaluateStockForMode(data, mode);
+            if (res) scanResults.push(res);
+          }
+          sortScanResults(scanResults, mode);
+          setResults([...scanResults]);
+        } catch (err) {
+          console.error("Scanner error:", err);
+        }
+      }
+    } else {
+      // ─── 網頁版兩階段漏斗：階段 1 財報＋盤中即時報價初篩 → 階段 2 Top 24 補抓 1 年真實 K 線 ───
+      const fundamentalsMap = twseFundamentals as Record<string, any>;
+      setProgressMsg(`階段 1/2：載入 ${entries.length} 檔基本面與財報初篩...`);
+      setProgress(8);
 
-          if (mode === "buy") {
-            let score = 0;
-            const reasons: string[] = [];
-            const hasTechKlines = ohlcv && ohlcv.close && ohlcv.close.length >= 20;
+      const stage1Items = entries.map((entry) => {
+        const info = buildWebBaseInfo(entry, fundamentalsMap);
+        const fs = computeFundamentalScore(info);
+        const pe = metricVal(info.tw_pe ?? info.pe);
+        const pb = metricVal(info.pb);
+        const dyRaw = metricVal(info.dividend_yield);
+        const dy = dyRaw != null ? (dyRaw > 1 ? dyRaw / 100 : dyRaw) : undefined;
+        const roe = metricVal(info.roe) ?? 0;
+        const rev = metricVal(info.revenue_growth) ?? 0;
+        const pm = metricVal(info.profit_margins) ?? 0;
+        const de = metricVal(info.debt_to_equity) ?? 0;
 
-            if (hasTechKlines) {
-              const ind = calculateAllIndicators(ohlcv);
-              const n = ohlcv.close.length - 1;
-              const techRes = calcTechScanScore(ind, n);
-              score = Math.max(0, techRes.score);
-              reasons.push(...techRes.reasons);
+        let preScore = 0;
+        if (mode === "buy") {
+          preScore = fs.score + (roe >= 0.12 ? 1.5 : 0) + (rev >= 0.08 ? 1.0 : 0);
+        } else if (mode === "value") {
+          const hasVal = (pe != null && pe > 0 && pe <= 20) || (pb != null && pb > 0 && pb <= 2.5) || (dy != null && dy >= 0.04);
+          preScore = fs.score >= 4 && hasVal ? fs.score + (pe != null && pe > 0 && pe <= 15 ? 2 : 0) + (dy != null && dy >= 0.05 ? 1.5 : 0) : -99;
+        } else if (mode === "landmine") {
+          preScore = -fs.score + (roe < 0 ? 2 : 0) + (pm < 0 ? 2 : 0) + (de > 250 ? 2 : 0);
+        } else {
+          preScore = -fs.score + (roe < 0 ? 1.5 : 0) + (pm < 0 ? 1.5 : 0) + (de > 200 ? 1.2 : 0);
+        }
+        return { entry, info, preScore, liveCurP: 0, livePrevP: 0 };
+      });
 
-              if (changePct >= 2.0) {
-                score += 1.5;
-                reasons.push(`強勢起漲 +${changePct.toFixed(2)}%`);
-              } else if (changePct > 0) {
-                score += 0.5;
-                reasons.push(`盤面收紅 +${changePct.toFixed(2)}%`);
-              }
+      // 排序初篩候選，取前 80 檔做批次即時報價更新（單次 API 呼叫 20 檔，極快不觸發限流）
+      stage1Items.sort((a, b) => b.preScore - a.preScore);
+      const quotePool = stage1Items.filter((x) => (mode === "value" ? x.preScore > -50 : true)).slice(0, 80);
 
-              const fs = computeFundamentalScore(data.info);
-              if (fs.score >= 3) {
-                score += 1.0;
-                reasons.push("基本面優良");
-              }
-              if (aiAlpha.winRatePct >= 60) {
-                score += 1.0;
-                reasons.push(`AI勝率優異(${aiAlpha.winRatePct.toFixed(1)}%)`);
-              }
-            } else {
-              // 快速/無長K線多因子評估
-              if (changePct >= 3.0) { score += 2.0; reasons.push(`強勢起漲 +${changePct.toFixed(2)}%`); }
-              else if (changePct >= 1.0) { score += 1.2; reasons.push(`盤面走揚 +${changePct.toFixed(2)}%`); }
-              else if (changePct > 0) { score += 0.6; reasons.push(`收紅上漲 +${changePct.toFixed(2)}%`); }
-
-              const fs = computeFundamentalScore(data.info);
-              if (fs.score >= 4) { score += 2.0; reasons.push(`基本面頂級 (${getFsGrade(fs.score)})`); }
-              else if (fs.score >= 2) { score += 1.0; reasons.push(`基本面穩健 (${getFsGrade(fs.score)})`); }
-
-              const roeVal = data.info.roe?.value;
-              if (roeVal != null && roeVal >= 0.12) {
-                score += 1.0;
-                reasons.push(`高ROE (${(roeVal * 100).toFixed(1)}%)`);
-              }
-              const revVal = data.info.revenue_growth?.value;
-              if (revVal != null && revVal >= 0.08) {
-                score += 0.8;
-                reasons.push(`營收成長 YoY +${(revVal * 100).toFixed(1)}%`);
-              }
-
-              if (aiAlpha.winRatePct >= 60) {
-                score += 1.2;
-                reasons.push(`AI預估高勝率 (${aiAlpha.winRatePct.toFixed(1)}%)`);
-              } else if (aiAlpha.winRatePct >= 54) {
-                score += 0.6;
-              }
-            }
-
-            if (score >= 1.0 && reasons.length >= 1) {
-              scanResults.push({
-                symbol: data.info.symbol,
-                name,
-                score: `+${score.toFixed(1)}分`,
-                numericScore: score,
-                aiWinRate: aiAlpha.winRatePct,
-                aiConviction: aiAlpha.convictionTier,
-                desc: reasons.join("、"),
-                mode
-              });
-            }
-          } else if (mode === "value") {
-            const fsResult = computeFundamentalScore(data.info);
-            const fsScore = fsResult.score;
-            let techScore = 0;
-            if (ohlcv && ohlcv.close && ohlcv.close.length >= 20) {
-              const ind = calculateAllIndicators(ohlcv);
-              const n = ohlcv.close.length - 1;
-              const techRes = calcTechScanScore(ind, n);
-              techScore = techRes.score;
-            } else {
-              techScore = changePct < 0 ? -1.0 : 0.5;
-            }
-
-            if (fsScore >= 2) {
-              const passedItems = fsResult.passed.map(([label]) => label);
-              const desc = `【價值尋寶】基本面評級為 ${getFsGrade(fsScore)}(分數:${fsScore})；優秀指標: ${passedItems.slice(0, 3).join(", ") || "財務健全"}`;
-              const composite = fsScore - techScore;
-              scanResults.push({
-                symbol: data.info.symbol,
-                name,
-                score: `基本: ${fsScore} | 技術: ${techScore.toFixed(1)}`,
-                numericScore: techScore,
-                compositeScore: composite,
-                aiWinRate: aiAlpha.winRatePct,
-                aiConviction: aiAlpha.convictionTier,
-                desc,
-                fundScore: fsScore,
-                mode
-              });
-            }
-          } else if (mode === "landmine") {
-            const fsResult = computeFundamentalScore(data.info);
-            const fsScore = fsResult.score;
-            const lmFundRisks: string[] = [];
-            if (fsScore <= -1) {
-              const failedItems = fsResult.failed.map(([, reason]) => reason);
-              lmFundRisks.push(`財務警示：${getFsGrade(fsScore)}(分數:${fsScore}) ${failedItems.slice(0, 2).join("、")}`);
-            }
-            if (data.info.roe != null && data.info.roe.value < 0) lmFundRisks.push(`ROE為負(${(data.info.roe.value * 100).toFixed(1)}%)`);
-            if (data.info.profit_margins != null && data.info.profit_margins.value < 0) lmFundRisks.push(`淨利虧損(${(data.info.profit_margins.value * 100).toFixed(1)}%)`);
-            if (data.info.debt_to_equity != null && data.info.debt_to_equity.value > 250) lmFundRisks.push(`高負債比(${data.info.debt_to_equity.value.toFixed(0)}%)`);
-
-            let techRisks: string[] = [];
-            let techScore = 0;
-            if (ohlcv && ohlcv.close && ohlcv.close.length >= 20) {
-              const ind = calculateAllIndicators(ohlcv);
-              const n = ohlcv.close.length - 1;
-              const techRes = calcTechScanScore(ind, n);
-              techRisks = techRes.risks;
-              techScore = techRes.score;
-            }
-
-            if (lmFundRisks.length >= 1 || techRisks.length >= 2 || techScore <= -2) {
-              scanResults.push({
-                symbol: data.info.symbol,
-                name,
-                score: `地雷風險: ${lmFundRisks.length + techRisks.length}項`,
-                numericScore: techScore <= 0 ? techScore : -1,
-                compositeScore: -(lmFundRisks.length * 1.5 + techRisks.length),
-                aiWinRate: aiAlpha.winRatePct,
-                aiConviction: aiAlpha.convictionTier,
-                desc: [...techRisks, ...lmFundRisks].join("、") || "綜合風險警示",
-                techRisks,
-                fundRisks: lmFundRisks,
-                fundScore: fsScore,
-                mode
-              });
-            }
-          } else if (mode === "short") {
-            const fsResult = computeFundamentalScore(data.info);
-            const fsScore = fsResult.score;
-            const shortReasons: string[] = [];
-            let shortScore = 0;
-
-            const hasTechKlines = ohlcv && ohlcv.close && ohlcv.close.length >= 20;
-            if (hasTechKlines) {
-              const ind = calculateAllIndicators(ohlcv);
-              const n = ohlcv.close.length - 1;
-              const techRes = calcTechScanScore(ind, n);
-              
-              if (techRes.score < 0) {
-                shortScore += Math.abs(techRes.score);
-              }
-              if (techRes.risks.length > 0) {
-                shortReasons.push(...techRes.risks);
-                shortScore += techRes.risks.length * 0.6;
-              }
-            }
-
-            // 技術弱勢下跌動能
-            if (changePct <= -2.0) {
-              shortScore += 1.5;
-              shortReasons.push(`弱勢重挫 ${changePct.toFixed(2)}%`);
-            } else if (changePct < 0) {
-              shortScore += 0.8;
-              shortReasons.push(`盤面走弱 ${changePct.toFixed(2)}%`);
-            } else if (changePct > 2.0 && fsScore <= -1) {
-              // 逆勢誘多反彈 (基本面極差但股價衝高)
-              shortScore += 1.8;
-              shortReasons.push(`基本面劣質逆勢虛漲 +${changePct.toFixed(2)}%(逢高放空點)`);
-            }
-
-            // 基本面劣質放空加分
-            if (fsScore <= -2) {
-              shortScore += 2.0;
-              shortReasons.push(`基本面極度劣質(${getFsGrade(fsScore)})`);
-            } else if (fsScore <= 0) {
-              shortScore += 1.0;
-              shortReasons.push(`基本面偏弱(${getFsGrade(fsScore)})`);
-            }
-
-            const roeVal = data.info.roe?.value;
-            if (roeVal != null && roeVal < 0) {
-              shortScore += 1.2;
-              shortReasons.push(`ROE虧損(${(roeVal * 100).toFixed(1)}%)`);
-            }
-
-            const pmVal = data.info.profit_margins?.value;
-            if (pmVal != null && pmVal < 0) {
-              shortScore += 1.0;
-              shortReasons.push(`淨利率為負(${(pmVal * 100).toFixed(1)}%)`);
-            }
-
-            const deVal = data.info.debt_to_equity?.value;
-            if (deVal != null && deVal > 200) {
-              shortScore += 1.0;
-              shortReasons.push(`高負債比(${deVal.toFixed(0)}%)`);
-            }
-
-            // AI 偏空避險
-            if (aiAlpha.winRatePct <= 45) {
-              shortScore += 1.5;
-              shortReasons.push(`AI量化評估偏空(勝率${aiAlpha.winRatePct.toFixed(1)}%)`);
-            } else if (aiAlpha.winRatePct <= 50) {
-              shortScore += 0.8;
-            }
-
-            if (shortScore >= 1.2 && shortReasons.length >= 1) {
-              scanResults.push({
-                symbol: data.info.symbol,
-                name,
-                score: `放空評級: +${shortScore.toFixed(1)}`,
-                numericScore: shortScore,
-                compositeScore: shortScore,
-                aiWinRate: aiAlpha.winRatePct,
-                aiConviction: aiAlpha.convictionTier,
-                desc: shortReasons.join("、"),
-                fundScore: fsScore,
-                mode
-              });
+      const QUOTE_BATCH = 20;
+      for (let i = 0; i < quotePool.length; i += QUOTE_BATCH) {
+        if (cancelRef.current) break;
+        const batch = quotePool.slice(i, i + QUOTE_BATCH);
+        setProgressMsg(`階段 1/2：取得盤中即時報價 ${i + 1}~${Math.min(i + QUOTE_BATCH, quotePool.length)} / ${quotePool.length} 檔...`);
+        setProgress(10 + Math.floor((i / Math.max(quotePool.length, 1)) * 25));
+        try {
+          const quotes = await stockService.getBatchStockData(batch.map((b) => b.entry.symbol));
+          const qMap = new Map(quotes.map((q) => [q.info.symbol, q]));
+          for (const item of batch) {
+            const q = qMap.get(item.entry.symbol);
+            if (!q) continue;
+            const liveP = metricVal(q.info.current_price);
+            const livePrev = metricVal(q.info.previous_close);
+            if (liveP != null && liveP > 0) {
+              item.liveCurP = liveP;
+              item.livePrevP = livePrev != null && livePrev > 0 ? livePrev : liveP;
+              item.info.current_price = mkYahoo(item.liveCurP);
+              item.info.previous_close = mkYahoo(item.livePrevP);
+              const chg = item.livePrevP > 0 ? ((item.liveCurP - item.livePrevP) / item.livePrevP) * 100 : 0;
+              if (mode === "buy") item.preScore += chg * 0.4;
+              else if (mode === "value") item.preScore -= chg * 0.25;
+              else if (mode === "landmine" || mode === "short") item.preScore -= chg * 0.4;
             }
           }
+        } catch (err) {
+          console.warn("Web stage 1 batch quote error:", err);
         }
-        
-        // 依照分數排序結果
-        if (mode === "landmine") {
-          scanResults.sort((a, b) => (a.compositeScore ?? 0) - (b.compositeScore ?? 0));
-        } else if (mode === "value" || mode === "short") {
-          scanResults.sort((a, b) => (b.compositeScore ?? 0) - (a.compositeScore ?? 0)); // 放空和價值模式按綜合評分降序排序，最符合條件的排最前
-        } else {
-          scanResults.sort((a, b) => b.numericScore - a.numericScore);
-        }
-        setResults([...scanResults]);
-      } catch (err) {
-        console.error("Scanner error:", err);
       }
-      
+
+      quotePool.sort((a, b) => b.preScore - a.preScore);
+      const STAGE2_LIMIT = Math.min(quotePool.length, 24);
+      const stage2Candidates = quotePool.slice(0, STAGE2_LIMIT);
+
+      // 階段 2：節流抓取 Top 24 候選股的真實 1 年日 K 線（每批 3 檔、間隔 250ms）
+      const KLINE_BATCH = 3;
+      for (let i = 0; i < stage2Candidates.length; i += KLINE_BATCH) {
+        if (cancelRef.current) break;
+        const batch = stage2Candidates.slice(i, i + KLINE_BATCH);
+        setProgressMsg(`階段 2/2：深度抓取消化 1 年 K 線技術指標 ${i + 1}~${Math.min(i + KLINE_BATCH, stage2Candidates.length)} / ${stage2Candidates.length} 檔...`);
+        setProgress(35 + Math.floor((i / Math.max(stage2Candidates.length, 1)) * 65));
+
+        const fetched = await Promise.all(
+          batch.map(async (item) => {
+            let liveOhlcv: OhlcvData | null = null;
+            try {
+              const fullData = await stockService.getStockData(item.entry.symbol, "1y");
+              if (fullData?.ohlcv && fullData.ohlcv.close.length >= 20) {
+                liveOhlcv = fullData.ohlcv;
+                const lp = metricVal(fullData.info?.current_price) ?? liveOhlcv.close[liveOhlcv.close.length - 1];
+                const lprev =
+                  metricVal(fullData.info?.previous_close) ??
+                  (liveOhlcv.close.length >= 2 ? liveOhlcv.close[liveOhlcv.close.length - 2] : lp);
+                if (lp > 0) {
+                  item.info.current_price = mkYahoo(lp);
+                  item.info.previous_close = mkYahoo(lprev > 0 ? lprev : lp);
+                }
+              }
+            } catch {
+              // 單檔抓取逾時則沿用階段 1 報價與基本面
+            }
+            return { info: item.info, ohlcv: liveOhlcv };
+          })
+        );
+
+        for (const itemData of fetched) {
+          if (cancelRef.current) break;
+          const res = evaluateStockForMode(itemData, mode);
+          if (res) scanResults.push(res);
+        }
+        sortScanResults(scanResults, mode);
+        setResults([...scanResults]);
+
+        if (i + KLINE_BATCH < stage2Candidates.length && !cancelRef.current) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
     }
 
     setProgress(100);
@@ -469,7 +728,7 @@ export const ScannerTab: React.FC<{ onAnalyze?: (sym: string) => void }> = ({ on
                     <td>
                       {r.aiWinRate !== undefined ? (
                         <div>
-                          <span style={{ fontWeight: 700, color: r.aiWinRate >= 75 ? (isWarm ? "#0284c7" : "#38bdf8") : r.aiWinRate >= 50 ? "#c084fc" : r.aiWinRate <= 40 ? "#ef4444" : (isWarm ? "#b45309" : "#facc15") }}>
+                          <span style={{ fontWeight: 700, color: r.aiWinRate >= 62 ? (isWarm ? "#0284c7" : "#38bdf8") : r.aiWinRate >= 56 ? "#c084fc" : r.aiWinRate <= 49 ? "#ef4444" : (isWarm ? "#b45309" : "#facc15") }}>
                             {r.aiWinRate.toFixed(1)}%
                           </span>
                           <div style={{ fontSize: "0.70rem", color: "var(--text-muted)" }}>{r.aiConviction}</div>
@@ -494,7 +753,7 @@ export const ScannerTab: React.FC<{ onAnalyze?: (sym: string) => void }> = ({ on
                             放空評估: +{r.compositeScore != null && !isNaN(r.compositeScore) ? r.compositeScore.toFixed(1) : "-"}
                           </span>
                           <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "2px" }}>
-                            技術: +{r.numericScore != null && !isNaN(r.numericScore) ? r.numericScore.toFixed(1) : "-"} | 基本: {r.fundScore ?? 0} ({getFsGrade(r.fundScore ?? 0)})
+                            技術: {r.techScore != null && !isNaN(r.techScore) ? r.techScore.toFixed(1) : "-"} | 基本: {r.fundScore ?? 0} ({getFsGrade(r.fundScore ?? 0)})
                           </div>
                         </>
                       ) : r.mode === "value" && r.compositeScore !== undefined ? (
