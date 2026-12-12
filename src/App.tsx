@@ -9,13 +9,12 @@ import { MarketOverviewTab } from "./components/MarketOverviewTab";
 import { AnalysisTab } from "./components/AnalysisTab";
 import { ScannerTab } from "./components/ScannerTab";
 import { FundamentalScanTab } from "./components/FundamentalScanTab";
-import { HybridScanTab } from "./components/HybridScanTab";
 import { AIAlphaScanTab } from "./components/AIAlphaScanTab";
 import { WatchlistTab } from "./components/WatchlistTab";
 import { HardwareBadge } from "./components/HardwareBadge";
 import { loadStocks, updateStocks } from "./utils/stocks";
 
-type TabId = "market" | "analysis" | "ai_alpha" | "hybrid" | "scanner" | "fundamental" | "watchlist";
+type TabId = "market" | "analysis" | "ai_alpha" | "scanner" | "fundamental" | "watchlist";
 
 export default function App() {
   const [theme, , toggleTheme] = useAppTheme();
@@ -113,7 +112,6 @@ export default function App() {
     { id: "market", label: "🌐 全球大盤" },
     { id: "analysis", label: "📊 個股分析" },
     { id: "ai_alpha", label: "🧠 AI 多因子選股" },
-    { id: "hybrid", label: "🎯 融合選股" },
     { id: "scanner", label: "🤖 突破與動能選股" },
     { id: "fundamental", label: "📋 財報基本面選股" },
     { id: "watchlist", label: "⭐ 我的收藏", requireLogin: true },
@@ -218,11 +216,6 @@ export default function App() {
         {visitedTabs.has("ai_alpha") && (
           <div style={{ display: activeTab === "ai_alpha" ? "block" : "none", height: "100%", width: "100%" }}>
             <AIAlphaScanTab onAnalyze={handleAnalyze} />
-          </div>
-        )}
-        {visitedTabs.has("hybrid") && (
-          <div style={{ display: activeTab === "hybrid" ? "block" : "none", height: "100%", width: "100%" }}>
-            <HybridScanTab onAnalyze={handleAnalyze} />
           </div>
         )}
         {visitedTabs.has("scanner") && (

@@ -3,7 +3,7 @@ import { getFsGrade } from "./analysis";
 export async function exportToHtmlFile(
   title: string,
   data: any[],
-  type: "portfolio" | "scanner" | "fundamental" | "hybrid" | "aiAlpha"
+  type: "portfolio" | "scanner" | "fundamental" | "aiAlpha"
 ): Promise<string> {
   let rowsHtml = "";
 
@@ -85,27 +85,6 @@ export async function exportToHtmlFile(
         </tr>
       `;
     }
-  } else if (type === "hybrid") {
-    for (const r of data) {
-      const cleanSym = r.symbol.split(".")[0];
-      const fundG = r.fsGrade;
-      const fundS = `${r.fsScore > 0 ? "+" : ""}${r.fsScore}`;
-      const techRating = r.techRating;
-      const hybridScore = (r.hybridScore !== null && r.hybridScore !== undefined && !isNaN(r.hybridScore)) ? `${r.hybridScore > 0 ? "+" : ""}${r.hybridScore.toFixed(1)}` : "N/A";
-
-      const gradeClass = getGradeClass(fundG);
-      const techClass = getTechClass(techRating);
-
-      rowsHtml += `
-        <tr>
-          <td><span style="font-weight: 600; color: #4d94ff;">${cleanSym}</span></td>
-          <td>${r.name}</td>
-          <td><span class="badge ${gradeClass}">${fundG} (評分:${fundS})</span></td>
-          <td><span class="badge ${techClass}">${techRating}</span></td>
-          <td><span class="badge badge-hybrid">${hybridScore}分</span></td>
-        </tr>
-      `;
-    }
   }
 
   let thHeaders = "";
@@ -142,14 +121,6 @@ export async function exportToHtmlFile(
       <th>基本面評級</th>
       <th>符合項目</th>
       <th>警示項目</th>
-    `;
-  } else if (type === "hybrid") {
-    thHeaders = `
-      <th>股票代號</th>
-      <th>股名</th>
-      <th>基本面評級</th>
-      <th>技術面評比</th>
-      <th>綜合得分</th>
     `;
   }
 
@@ -241,7 +212,6 @@ export async function exportToHtmlFile(
     .badge-mode-landmine { background: rgba(255, 152, 0, 0.15); color: #ffb74d; padding: 3px 6px; border-radius: 4px; }
     .badge-mode-short { background: rgba(76, 175, 80, 0.15); color: #81c784; padding: 3px 6px; border-radius: 4px; }
 
-    .badge-hybrid { background: rgba(255, 215, 64, 0.15); color: #ffd740; border: 1px solid rgba(255, 215, 64, 0.35); }
   </style>
 </head>
 <body>
