@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { User } from "firebase/auth";
 import { subscribeWatchlist, saveWatchlistToCloud, loadWatchlistFromCloud } from "../utils/firebase";
-import { getCachedStocks, subscribeStocks, StockEntry } from "../utils/stocks";
+import { getCachedStocks, subscribeStocks, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
 import { stockService } from "../services";
 import twseFundamentals from "../utils/twse_mops_fundamentals.json";
 import { evaluateAIAlpha, fmtFixed } from "../utils/aiAlphaModel";
@@ -132,10 +132,14 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
   // 即時市價快取
   const [prices, setPrices] = useState<Record<string, number>>({});
   const [stockDb, setStockDb] = useState<StockEntry[]>(getCachedStocks());
+  const [stocksBusy, setStocksBusy] = useState(() => {
+    const st = getStocksLoadingState();
+    return st.loading || st.updating;
+  });
   const [refreshingPrices, setRefreshingPrices] = useState(false);
   const [_syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const [_loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => Boolean(user));
 
   // 交易成本設定
   const [deductFees, setDeductFees] = useState(true);
@@ -156,9 +160,14 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
   // 展開買進批次詳情
   const [expandedSymbols, setExpandedSymbols] = useState<Record<string, boolean>>({});
 
-  // 訂閱股票清單更新
+  // 訂閱股票清單與載入狀態更新
   useEffect(() => {
-    return subscribeStocks((s) => setStockDb(s));
+    const unsubStocks = subscribeStocks((s) => setStockDb(s));
+    const unsubState = subscribeStocksLoading((st) => setStocksBusy(st.loading || st.updating));
+    return () => {
+      unsubStocks();
+      unsubState();
+    };
   }, []);
 
   // 標準化資料結構 (支援舊版 PortfolioEntry 相容轉換與代號標準化)
@@ -1350,8 +1359,12 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
             {/* 1. 現有持股市值 */}
             <div style={{ background: isWarm ? "#faf7f2" : "rgba(255,255,255,0.03)", border: isWarm ? "1px solid rgba(140, 110, 80, 0.2)" : "1px solid rgba(255,255,255,0.08)", borderRadius: "8px", padding: "10px 14px" }}>
               <div style={{ fontSize: "0.76rem", color: isWarm ? "#57534e" : "#94a3b8", fontWeight: 600, marginBottom: "2px" }}>💼 目前持股市值</div>
-              <div style={{ fontSize: "1.2rem", fontWeight: 800, color: isWarm ? "#18181b" : "#ffffff" }}>
-                NT$ {totals.totalMarketValue.toLocaleString()}
+              <div style={{ fontSize: unrealizedHoldings.length > 0 && totals.totalMarketValue === 0 && refreshingPrices ? "0.95rem" : "1.2rem", fontWeight: 800, color: unrealizedHoldings.length > 0 && totals.totalMarketValue === 0 && refreshingPrices ? (isWarm ? "#0284c7" : "#38bdf8") : (isWarm ? "#18181b" : "#ffffff") }}>
+                {loading && currentTrades.length === 0
+                  ? "⏳ 取得資料中..."
+                  : unrealizedHoldings.length > 0 && totals.totalMarketValue === 0 && refreshingPrices
+                  ? "⏳ 取得即時市價中..."
+                  : `NT$ ${totals.totalMarketValue.toLocaleString()}`}
               </div>
               <div style={{ fontSize: "0.72rem", color: isWarm ? "#57534e" : "#cbd5e1", marginTop: "2px" }}>
                 投入成本: NT$ {totals.totalUnrealizedCost.toLocaleString()}
@@ -1365,12 +1378,20 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
               borderRadius: "8px", padding: "10px 14px"
             }}>
               <div style={{ fontSize: "0.76rem", color: isWarm ? "#57534e" : "#94a3b8", fontWeight: 600, marginBottom: "2px" }}>📦 未實現損益 (現有庫存)</div>
-              <div style={{ fontSize: "1.2rem", fontWeight: 800, color: totals.totalUnrealizedPnl >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50") }}>
-                {totals.totalUnrealizedPnl >= 0 ? "+" : ""}NT$ {totals.totalUnrealizedPnl.toLocaleString()}
-              </div>
-              <div style={{ fontSize: "0.74rem", fontWeight: 700, color: totals.totalUnrealizedPnl >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50"), marginTop: "2px" }}>
-                報酬率: {totals.totalUnrealizedPnl >= 0 ? "+" : ""}{totals.totalUnrealizedRoi.toFixed(2)}%
-              </div>
+              {unrealizedHoldings.length > 0 && totals.totalMarketValue === 0 && refreshingPrices ? (
+                <div style={{ fontSize: "0.95rem", fontWeight: 700, color: isWarm ? "#0284c7" : "#38bdf8", padding: "6px 0" }}>
+                  ⏳ 取得市價計算損益中...
+                </div>
+              ) : (
+                <>
+                  <div style={{ fontSize: "1.2rem", fontWeight: 800, color: totals.totalUnrealizedPnl >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50") }}>
+                    {totals.totalUnrealizedPnl >= 0 ? "+" : ""}NT$ {totals.totalUnrealizedPnl.toLocaleString()}
+                  </div>
+                  <div style={{ fontSize: "0.74rem", fontWeight: 700, color: totals.totalUnrealizedPnl >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50"), marginTop: "2px" }}>
+                    報酬率: {totals.totalUnrealizedPnl >= 0 ? "+" : ""}{totals.totalUnrealizedRoi.toFixed(2)}%
+                  </div>
+                </>
+              )}
             </div>
 
             {/* 3. 已實現損益 */}
@@ -1484,7 +1505,13 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
           {/* 1. 未實現損益表格 (現有庫存部位) */}
           {viewTab === "unrealized" && (
             <div>
-              {unrealizedHoldings.length === 0 ? (
+              {loading && currentTrades.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "60px 0", color: isWarm ? "#0284c7" : "#38bdf8" }}>
+                  <div style={{ fontSize: "2.5rem", marginBottom: "10px" }}>⏳</div>
+                  <div style={{ fontSize: "1.05rem", fontWeight: 700 }}>正在連線取得雲端收藏與持倉資料中...</div>
+                  <div style={{ fontSize: "0.85rem", marginTop: "4px", color: isWarm ? "#57534e" : "#94a3b8" }}>請稍候，正在同步您的個人投資組合與即時市價</div>
+                </div>
+              ) : unrealizedHoldings.length === 0 ? (
                 <div style={{ textAlign: "center", padding: "60px 0", color: isWarm ? "#57534e" : "#94a3b8" }}>
                   <div style={{ fontSize: "2.5rem", marginBottom: "10px" }}>📦</div>
                   <div style={{ fontSize: "1.05rem", color: isWarm ? "#18181b" : "#ffffff", fontWeight: 700 }}>目前尚無未實現持倉</div>
@@ -1548,13 +1575,13 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                             </td>
 
                             {/* 即時市價 */}
-                            <td style={{ padding: "12px", textAlign: "right", color: isWarm ? "#18181b" : "#ffffff", fontWeight: 800 }}>
-                              {h.curPrice > 0 ? `$${h.curPrice.toFixed(2)}` : (refreshingPrices ? "更新中..." : "--")}
+                            <td style={{ padding: "12px", textAlign: "right", color: h.curPrice > 0 ? (isWarm ? "#18181b" : "#ffffff") : (refreshingPrices ? (isWarm ? "#0284c7" : "#38bdf8") : "var(--text-muted)"), fontWeight: h.curPrice > 0 ? 800 : 600 }}>
+                              {h.curPrice > 0 ? `$${h.curPrice.toFixed(2)}` : (refreshingPrices ? "⏳ 取得資料中..." : "--")}
                             </td>
 
                             {/* 市值 */}
-                            <td style={{ padding: "12px", textAlign: "right", color: isWarm ? "#18181b" : "#ffffff", fontWeight: 700 }}>
-                              {h.curPrice > 0 ? `NT$ ${Math.round(h.marketValue).toLocaleString()}` : "--"}
+                            <td style={{ padding: "12px", textAlign: "right", color: h.curPrice > 0 ? (isWarm ? "#18181b" : "#ffffff") : (refreshingPrices ? (isWarm ? "#0284c7" : "#38bdf8") : "var(--text-muted)"), fontWeight: h.curPrice > 0 ? 700 : 600 }}>
+                              {h.curPrice > 0 ? `NT$ ${Math.round(h.marketValue).toLocaleString()}` : (refreshingPrices ? "⏳ 取得資料中..." : "--")}
                             </td>
 
                             {/* 股利政策 (現金 / 配股) */}
@@ -1622,7 +1649,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                                   </div>
                                 </>
                               ) : (
-                                <span>{refreshingPrices ? "計算中..." : "--"}</span>
+                                <span style={{ color: refreshingPrices ? (isWarm ? "#0284c7" : "#38bdf8") : undefined }}>{refreshingPrices ? "⏳ 取得資料中..." : "--"}</span>
                               )}
                             </td>
 
@@ -1630,7 +1657,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                             <td style={{
                               padding: "12px", textAlign: "right", fontWeight: 800,
                               color: h.curPrice <= 0
-                                ? (isWarm ? "#57534e" : "#94a3b8")
+                                ? (refreshingPrices ? (isWarm ? "#0284c7" : "#38bdf8") : (isWarm ? "#57534e" : "#94a3b8"))
                                 : h.totalRoiWithDividends >= 0
                                   ? (isWarm ? "#dc2626" : "#ff5252")
                                   : (isWarm ? "#15803d" : "#4caf50")
@@ -1647,7 +1674,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                                   )}
                                 </>
                               ) : (
-                                <span>--</span>
+                                <span>{refreshingPrices ? "⏳ 計算中..." : "--"}</span>
                               )}
                             </td>
 
@@ -1764,7 +1791,13 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                 </div>
               </div>
 
-              {observingStocks.length === 0 ? (
+              {loading && currentTrades.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "60px 0", color: isWarm ? "#0284c7" : "#38bdf8" }}>
+                  <div style={{ fontSize: "2.5rem", marginBottom: "10px" }}>⏳</div>
+                  <div style={{ fontSize: "1.05rem", fontWeight: 700 }}>正在連線取得雲端觀察名單資料中...</div>
+                  <div style={{ fontSize: "0.85rem", marginTop: "4px", color: isWarm ? "#57534e" : "#94a3b8" }}>請稍候，正在同步您的自選觀察股</div>
+                </div>
+              ) : observingStocks.length === 0 ? (
                 <div style={{ textAlign: "center", padding: "60px 0", color: isWarm ? "#57534e" : "#94a3b8" }}>
                   <div style={{ fontSize: "2.5rem", marginBottom: "10px" }}>⭐</div>
                   <div style={{ fontSize: "1.05rem", color: isWarm ? "#18181b" : "#ffffff", fontWeight: 700 }}>目前尚無自選觀察股</div>
@@ -1817,8 +1850,8 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                         </td>
 
                         {/* 即時市價 */}
-                        <td style={{ padding: "12px", textAlign: "right", color: isWarm ? "#18181b" : "#ffffff", fontWeight: 800 }}>
-                          ${s.curPrice > 0 ? s.curPrice.toFixed(2) : "-"}
+                        <td style={{ padding: "12px", textAlign: "right", color: s.curPrice > 0 ? (isWarm ? "#18181b" : "#ffffff") : (refreshingPrices ? (isWarm ? "#0284c7" : "#38bdf8") : "var(--text-muted)"), fontWeight: s.curPrice > 0 ? 800 : 600 }}>
+                          {s.curPrice > 0 ? `$${s.curPrice.toFixed(2)}` : (refreshingPrices ? "⏳ 取得資料中..." : "--")}
                         </td>
 
                         {/* 現金股利 */}
@@ -1844,6 +1877,8 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                                 估值: NT$ {s.stockDividendValuePerLot.toLocaleString()} /張
                               </div>
                             </div>
+                          ) : (s.cashDividend > 0 || s.stockDividend > 0) && s.curPrice <= 0 && refreshingPrices ? (
+                            <span style={{ color: isWarm ? "#0284c7" : "#38bdf8", fontSize: "0.80rem", fontWeight: 600 }}>⏳ 計算中...</span>
                           ) : (
                             <span style={{ color: isWarm ? "#57534e" : "#94a3b8" }}>-</span>
                           )}
@@ -1860,6 +1895,8 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                                 現金 {s.cashYieldPct.toFixed(2)}% {s.stockYieldPct > 0 ? `+ 配股 ${s.stockYieldPct.toFixed(2)}%` : ""}
                               </div>
                             </div>
+                          ) : (s.cashDividend > 0 || s.stockDividend > 0) && s.curPrice <= 0 && refreshingPrices ? (
+                            <span style={{ color: isWarm ? "#0284c7" : "#38bdf8", fontSize: "0.80rem", fontWeight: 600 }}>⏳ 計算中...</span>
                           ) : (
                             <span style={{ color: isWarm ? "#57534e" : "#94a3b8" }}>-</span>
                           )}
@@ -1933,7 +1970,12 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
           {/* 3. 已實現損益表格 (已賣出結算) */}
           {viewTab === "realized" && (
             <div>
-              {realizedTrades.length === 0 ? (
+              {loading && currentTrades.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "60px 0", color: isWarm ? "#0284c7" : "#38bdf8" }}>
+                  <div style={{ fontSize: "2.5rem", marginBottom: "10px" }}>⏳</div>
+                  <div style={{ fontSize: "1.05rem", fontWeight: 700 }}>正在連線取得已實現交易紀錄中...</div>
+                </div>
+              ) : realizedTrades.length === 0 ? (
                 <div style={{ textAlign: "center", padding: "60px 0", color: isWarm ? "#57534e" : "#94a3b8" }}>
                   <div style={{ fontSize: "2.5rem", marginBottom: "10px" }}>🎯</div>
                   <div style={{ fontSize: "1.05rem", color: isWarm ? "#18181b" : "#ffffff", fontWeight: 700 }}>尚無已實現賣出平倉紀錄</div>
@@ -2073,7 +2115,11 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                 </button>
               </div>
 
-              {currentTrades.length === 0 ? (
+              {loading && currentTrades.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "60px 0", color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 700 }}>
+                  ⏳ 正在連線取得交易紀錄資料中...
+                </div>
+              ) : currentTrades.length === 0 ? (
                 <div style={{ textAlign: "center", padding: "60px 0", color: isWarm ? "#57534e" : "#94a3b8" }}>
                   尚無交易紀錄
                 </div>
@@ -2225,7 +2271,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
               </label>
               <input
                 type="text"
-                placeholder="例如 2330 或 台積電..."
+                placeholder={stockDb.length === 0 && stocksBusy ? "⏳ 取得股票清單資料中..." : "例如 2330 或 台積電..."}
                 value={tradeModal.record.symbol}
                 onChange={(e) => onModalStockInput(e.target.value)}
                 autoComplete="off"
@@ -2235,6 +2281,17 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = ({ user, username, onAn
                 }}
               />
               {/* 候選股票浮動選單 (Floating Autocomplete Dropdown) */}
+              {modalAutocomplete.length === 0 && tradeModal.record.symbol.trim().length > 0 && (stocksBusy || stockDb.length === 0) && (
+                <div style={{
+                  position: "absolute", top: "100%", left: 0, right: 0, zIndex: 2000,
+                  marginTop: "4px", background: isWarm ? "#ffffff" : "#1e293b", border: isWarm ? "1px solid rgba(2, 132, 199, 0.4)" : "1px solid rgba(96, 165, 250, 0.5)",
+                  borderRadius: "8px", padding: "10px 12px", fontSize: "0.82rem", fontWeight: 600,
+                  color: isWarm ? "#0284c7" : "#38bdf8",
+                  boxShadow: isWarm ? "0 10px 25px rgba(90, 60, 30, 0.15)" : "0 10px 25px rgba(0,0,0,0.85)"
+                }}>
+                  ⏳ 正在連線取得最新股票清單資料中，請稍候...
+                </div>
+              )}
               {modalAutocomplete.length > 0 && (
                 <div
                   style={{

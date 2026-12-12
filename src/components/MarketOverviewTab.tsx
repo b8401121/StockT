@@ -411,25 +411,37 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
           <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
             <span>🇹🇼</span> 台股開盤聯動風向
           </div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
-            <span style={{ fontSize: "0.88rem", color: "var(--text-primary)", fontWeight: 600 }}>
-              費半 {macroStats.sox ? `${macroStats.sox.changePct >= 0 ? "+" : ""}${macroStats.sox.changePct.toFixed(2)}%` : "-"}
-            </span>
-            <span style={{ color: isWarm ? "rgba(120, 90, 60, 0.25)" : "rgba(255,255,255,0.2)" }}>｜</span>
-            <span style={{ fontSize: "0.88rem", color: "var(--text-primary)", fontWeight: 600 }}>
-              台積ADR {macroStats.tsm ? `${macroStats.tsm.changePct >= 0 ? "+" : ""}${macroStats.tsm.changePct.toFixed(2)}%` : "-"}
-            </span>
-          </div>
-          <div style={{
-            fontSize: "0.76rem", fontWeight: 600,
-            color: (macroStats.sox?.changePct || 0) >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
-          }}>
-            {(macroStats.sox?.changePct || 0) >= 1.0
-              ? "🚀 費半大漲，台股半導體族群開盤正面激勵"
-              : (macroStats.sox?.changePct || 0) <= -1.0
-              ? "⚠️ 費半重挫，留意電子權值開盤回檔壓力"
-              : "⚖️ 國際科技股平穩，台股回歸基本面震盪"}
-          </div>
+          {loading && !macroStats.sox && !macroStats.tsm ? (
+            <div style={{ fontSize: "0.84rem", color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 600, padding: "8px 0" }}>
+              ⏳ 正在連線取得資料中...
+            </div>
+          ) : (
+            <>
+              <div style={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
+                <span style={{ fontSize: "0.88rem", color: "var(--text-primary)", fontWeight: 600 }}>
+                  費半 {macroStats.sox && macroStats.sox.price > 0 ? `${macroStats.sox.changePct >= 0 ? "+" : ""}${macroStats.sox.changePct.toFixed(2)}%` : (loading || refreshing ? "取得中..." : "-")}
+                </span>
+                <span style={{ color: isWarm ? "rgba(120, 90, 60, 0.25)" : "rgba(255,255,255,0.2)" }}>｜</span>
+                <span style={{ fontSize: "0.88rem", color: "var(--text-primary)", fontWeight: 600 }}>
+                  台積ADR {macroStats.tsm && macroStats.tsm.price > 0 ? `${macroStats.tsm.changePct >= 0 ? "+" : ""}${macroStats.tsm.changePct.toFixed(2)}%` : (loading || refreshing ? "取得中..." : "-")}
+                </span>
+              </div>
+              <div style={{
+                fontSize: "0.76rem", fontWeight: 600,
+                color: !macroStats.sox || macroStats.sox.price <= 0
+                  ? "var(--text-muted)"
+                  : macroStats.sox.changePct >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
+              }}>
+                {!macroStats.sox || macroStats.sox.price <= 0
+                  ? (loading || refreshing ? "⏳ 正在同步國際半導體行情..." : "暫無即時連動報價")
+                  : macroStats.sox.changePct >= 1.0
+                  ? "🚀 費半大漲，台股半導體族群開盤正面激勵"
+                  : macroStats.sox.changePct <= -1.0
+                  ? "⚠️ 費半重挫，留意電子權值開盤回檔壓力"
+                  : "⚖️ 國際科技股平穩，台股回歸基本面震盪"}
+              </div>
+            </>
+          )}
         </div>
 
         {/* 2. 恐慌指數 VIX 水位 */}
@@ -442,21 +454,29 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
           <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
             <span>⚠️</span> 恐慌指數 VIX 水位診斷
           </div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "8px" }}>
-            <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "var(--text-primary)" }}>
-              {macroStats.vix ? macroStats.vix.price.toFixed(2) : "--"}
-            </span>
-            <span style={{
-              fontSize: "0.75rem", fontWeight: 700, padding: "2px 6px", borderRadius: "4px",
-              background: (macroStats.vix?.price || 0) < 20 ? "rgba(22, 163, 74, 0.14)" : (macroStats.vix?.price || 0) > 30 ? "rgba(239, 68, 68, 0.18)" : "rgba(245, 158, 11, 0.18)",
-              color: (macroStats.vix?.price || 0) < 20 ? (isWarm ? "#15803d" : "#4ade80") : (macroStats.vix?.price || 0) > 30 ? "#dc2626" : (isWarm ? "#b45309" : "#facc15")
-            }}>
-              {(macroStats.vix?.price || 0) < 20 ? "🟢 樂觀偏多" : (macroStats.vix?.price || 0) > 30 ? "🔴 恐慌高壓" : "🟡 震盪戒備"}
-            </span>
-          </div>
-          <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)" }}>
-            {(macroStats.vix?.price || 0) < 20 ? "市場波動平緩，資金風險偏好充沛" : (macroStats.vix?.price || 0) > 30 ? "避險情緒急升，建議控管部位現金" : "市場不確定性升溫，多空角力加劇"}
-          </div>
+          {!macroStats.vix || macroStats.vix.price <= 0 ? (
+            <div style={{ fontSize: "0.84rem", color: loading || refreshing ? (isWarm ? "#0284c7" : "#38bdf8") : "var(--text-muted)", fontWeight: 600, padding: "8px 0" }}>
+              {loading || refreshing ? "⏳ 正在連線取得資料中..." : "暫無 VIX 即時報價"}
+            </div>
+          ) : (
+            <>
+              <div style={{ display: "flex", alignItems: "baseline", gap: "8px" }}>
+                <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "var(--text-primary)" }}>
+                  {macroStats.vix.price.toFixed(2)}
+                </span>
+                <span style={{
+                  fontSize: "0.75rem", fontWeight: 700, padding: "2px 6px", borderRadius: "4px",
+                  background: macroStats.vix.price < 20 ? "rgba(22, 163, 74, 0.14)" : macroStats.vix.price > 30 ? "rgba(239, 68, 68, 0.18)" : "rgba(245, 158, 11, 0.18)",
+                  color: macroStats.vix.price < 20 ? (isWarm ? "#15803d" : "#4ade80") : macroStats.vix.price > 30 ? "#dc2626" : (isWarm ? "#b45309" : "#facc15")
+                }}>
+                  {macroStats.vix.price < 20 ? "🟢 樂觀偏多" : macroStats.vix.price > 30 ? "🔴 恐慌高壓" : "🟡 震盪戒備"}
+                </span>
+              </div>
+              <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)" }}>
+                {macroStats.vix.price < 20 ? "市場波動平緩，資金風險偏好充沛" : macroStats.vix.price > 30 ? "避險情緒急升，建議控管部位現金" : "市場不確定性升溫，多空角力加劇"}
+              </div>
+            </>
+          )}
         </div>
 
         {/* 3. 美國 10 年期公債殖利率 */}
@@ -469,17 +489,25 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
           <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
             <span>💵</span> 美國 10 年期公債殖利率
           </div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "8px" }}>
-            <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "var(--text-primary)" }}>
-              {macroStats.tnx ? `${macroStats.tnx.price.toFixed(2)}%` : "--"}
-            </span>
-            <span style={{ fontSize: "0.75rem", color: (macroStats.tnx?.change || 0) >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50"), fontWeight: 600 }}>
-              {macroStats.tnx ? `${macroStats.tnx.change >= 0 ? "+" : ""}${macroStats.tnx.change.toFixed(2)}` : ""}
-            </span>
-          </div>
-          <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)" }}>
-            全球資金成本錨定指標（殖利率下滑有利科技股估值）
-          </div>
+          {!macroStats.tnx || macroStats.tnx.price <= 0 ? (
+            <div style={{ fontSize: "0.84rem", color: loading || refreshing ? (isWarm ? "#0284c7" : "#38bdf8") : "var(--text-muted)", fontWeight: 600, padding: "8px 0" }}>
+              {loading || refreshing ? "⏳ 正在連線取得資料中..." : "暫無公債殖利率報價"}
+            </div>
+          ) : (
+            <>
+              <div style={{ display: "flex", alignItems: "baseline", gap: "8px" }}>
+                <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "var(--text-primary)" }}>
+                  {`${macroStats.tnx.price.toFixed(2)}%`}
+                </span>
+                <span style={{ fontSize: "0.75rem", color: macroStats.tnx.change >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50"), fontWeight: 600 }}>
+                  {`${macroStats.tnx.change >= 0 ? "+" : ""}${macroStats.tnx.change.toFixed(2)}`}
+                </span>
+              </div>
+              <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)" }}>
+                全球資金成本錨定指標（殖利率下滑有利科技股估值）
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -523,8 +551,12 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
           ? Array.from({ length: 8 }).map((_, i) => (
               <div key={i} style={{
                 background: isWarm ? "rgba(140, 110, 80, 0.06)" : "rgba(255,255,255,0.03)", borderRadius: "8px", height: "100px",
-                border: isWarm ? "1px solid rgba(140, 110, 80, 0.16)" : "1px solid rgba(255,255,255,0.05)", animation: "pulse 1.5s infinite"
-              }} />
+                border: isWarm ? "1px solid rgba(140, 110, 80, 0.16)" : "1px solid rgba(255,255,255,0.05)", animation: "pulse 1.5s infinite",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                fontSize: "0.78rem", color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 600
+              }}>
+                {i === 0 ? "⏳ 正在取得大盤資料中..." : "⏳ 取得資料中..."}
+              </div>
             ))
           : filteredQuotes.map((q) => {
               const isSelected = q.symbol === selectedSymbol;
@@ -562,9 +594,9 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
                   </div>
 
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", margin: "4px 0" }}>
-                    <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--text-primary)" }}>
+                    <div style={{ fontSize: q.price <= 0 ? "0.82rem" : "1.15rem", fontWeight: q.price <= 0 ? 600 : 800, color: q.price <= 0 ? (loading || refreshing ? (isWarm ? "#0284c7" : "#38bdf8") : "var(--text-muted)") : "var(--text-primary)" }}>
                       {q.price <= 0
-                        ? "--"
+                        ? (loading || refreshing ? "⏳ 取得資料中..." : "暫無報價")
                         : q.price > 1000
                         ? q.price.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
                         : q.price.toFixed(2)}
@@ -627,7 +659,7 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
           borderBottom: isWarm ? "1px solid rgba(140, 110, 80, 0.16)" : "1px solid rgba(255,255,255,0.06)",
           paddingBottom: "12px"
         }}>
-          {currentQuote && (
+          {currentQuote ? (
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <span style={{ fontSize: "1.4rem" }}>{currentQuote.flag}</span>
               <div>
@@ -640,17 +672,29 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
                   </span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", marginTop: "2px" }}>
-                  <span style={{ fontSize: "1.1rem", fontWeight: 800, color: "var(--text-primary)" }}>
-                    {currentQuote.price > 1000 ? currentQuote.price.toLocaleString() : currentQuote.price.toFixed(2)}
-                  </span>
-                  <span style={{
-                    fontSize: "0.82rem", fontWeight: 700,
-                    color: currentQuote.change >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
-                  }}>
-                    {currentQuote.change >= 0 ? "+" : ""}{currentQuote.change.toFixed(2)} ({currentQuote.change >= 0 ? "+" : ""}{currentQuote.changePct.toFixed(2)}%)
-                  </span>
+                  {currentQuote.price > 0 ? (
+                    <>
+                      <span style={{ fontSize: "1.1rem", fontWeight: 800, color: "var(--text-primary)" }}>
+                        {currentQuote.price > 1000 ? currentQuote.price.toLocaleString() : currentQuote.price.toFixed(2)}
+                      </span>
+                      <span style={{
+                        fontSize: "0.82rem", fontWeight: 700,
+                        color: currentQuote.change >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
+                      }}>
+                        {currentQuote.change >= 0 ? "+" : ""}{currentQuote.change.toFixed(2)} ({currentQuote.change >= 0 ? "+" : ""}{currentQuote.changePct.toFixed(2)}%)
+                      </span>
+                    </>
+                  ) : (
+                    <span style={{ fontSize: "0.85rem", fontWeight: 600, color: isWarm ? "#0284c7" : "#38bdf8" }}>
+                      {loading || refreshing || historyLoading ? "⏳ 正在連線取得指數資料中..." : "暫無即時報價"}
+                    </span>
+                  )}
                 </div>
               </div>
+            </div>
+          ) : (
+            <div style={{ fontSize: "0.9rem", fontWeight: 600, color: isWarm ? "#0284c7" : "#38bdf8" }}>
+              ⏳ 正在連線取得大盤指數資料中...
             </div>
           )}
 

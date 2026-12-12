@@ -1,5 +1,5 @@
 import { AddToWatchlistBtn } from "./AddToWatchlistBtn";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { stockService } from "../services";
 import { getFsGrade, StockInfoFull } from "../utils/analysis";
 import { exportToHtmlFile } from "../utils/exportHtml";
@@ -7,7 +7,7 @@ import { useAppTheme } from "../utils/theme";
 import { isTauri, mkMops } from "../utils/platform";
 import { metricVal } from "../utils/aiAlphaModel";
 import twseFundamentals from "../utils/twse_mops_fundamentals.json";
-import { getCachedStocks, subscribeStocks, StockEntry } from "../utils/stocks";
+import { getCachedStocks, subscribeStocks, ensureStocksLoaded, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
 
 interface FsResult {
   symbol: string;
@@ -414,7 +414,19 @@ export const FundamentalScanTab: React.FC<{ onAnalyze?: (sym: string) => void }>
   const [progress, setProgress] = useState(0);
   const [progressMsg, setProgressMsg] = useState("");
   const [scanning, setScanning] = useState(false);
+  const [hasScanned, setHasScanned] = useState(false);
+  const [stocksInitLoading, setStocksInitLoading] = useState(() => getStocksLoadingState().loading && STOCK_DB.length === 0);
   const cancelRef = useRef(false);
+
+  useEffect(() => {
+    const u1 = subscribeStocks((s) => {
+      if (s.length > 0) setStocksInitLoading(false);
+    });
+    const u2 = subscribeStocksLoading((st) => {
+      setStocksInitLoading(st.loading && STOCK_DB.length === 0);
+    });
+    return () => { u1(); u2(); };
+  }, []);
 
   const applyPreset = (p: FilterPreset) => {
     setMinRoe(p.minRoe);
@@ -457,9 +469,21 @@ export const FundamentalScanTab: React.FC<{ onAnalyze?: (sym: string) => void }>
   }, [results, sortKey, sortAsc]);
 
   const startScan = async () => {
+    setScanning(true);
+    setHasScanned(true);
+    cancelRef.current = false;
+    setResults([]);
+    setProgress(0);
+
+    if (!STOCK_DB.length) {
+      setProgressMsg("⏳ 正在連線取得最新股票清單資料中...");
+      await ensureStocksLoaded();
+    }
+
     const entries = getStockEntriesByMarket(market);
     if (!entries.length) {
       setResults([]);
+      setScanning(false);
       setProgressMsg("此掃描範圍無符合股票");
       return;
     }
@@ -480,10 +504,6 @@ export const FundamentalScanTab: React.FC<{ onAnalyze?: (sym: string) => void }>
       strictMissing,
     };
 
-    setScanning(true);
-    cancelRef.current = false;
-    setResults([]);
-    setProgress(0);
     const scanResults: FsResult[] = [];
 
     if (!isTauri()) {
@@ -631,8 +651,21 @@ export const FundamentalScanTab: React.FC<{ onAnalyze?: (sym: string) => void }>
       <div className="scan-table-wrap">
         {sortedResults.length === 0 && !scanning ? (
           <div className="empty-state" style={{ height: "100%" }}>
-            <div className="empty-icon">📊</div>
-            <div className="empty-text">選擇一鍵模板或調整篩選條件後開始掃描</div>
+            <div className="empty-icon">{stocksInitLoading ? "⏳" : "📊"}</div>
+            <div className="empty-text">
+              {stocksInitLoading
+                ? "正在連線取得台股清單資料中，請稍候..."
+                : hasScanned
+                ? "本次掃描完成，目前無符合設定財報條件之標的（可點選「⚖️ 寬鬆全覽」或放寬條件重試）"
+                : "選擇一鍵模板或調整篩選條件後開始掃描"}
+            </div>
+          </div>
+        ) : sortedResults.length === 0 && scanning ? (
+          <div className="empty-state" style={{ height: "100%" }}>
+            <div className="empty-icon">⏳</div>
+            <div className="empty-text" style={{ color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 700 }}>
+              {progressMsg || "正在連線取得財報資料並分析中..."}
+            </div>
           </div>
         ) : (
           <table className="data-table">

@@ -22,8 +22,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>("market");
   const [visitedTabs, setVisitedTabs] = useState<Set<TabId>>(() => new Set(["market"]));
   const [analyzeTarget, setAnalyzeTarget] = useState<string>("");
-  const [stockStatus, setStockStatus] = useState<string>("載入中...");
-  const [isUpdating, setIsUpdating] = useState<boolean>(false);
+  const [stockStatus, setStockStatus] = useState<string>("⏳ 取得股票資料中...");
+  const [isUpdating, setIsUpdating] = useState<boolean>(true);
 
   // 帳號狀態
   const [authUser, setAuthUser] = useState<User | null | undefined>(undefined); // undefined = 初始化中
@@ -57,16 +57,20 @@ export default function App() {
       }
     };
     window.addEventListener("keydown", handleKeyDown);
+    setIsUpdating(true);
+    setStockStatus("⏳ 取得股票資料中...");
     loadStocks().then((stocks) => {
-      setStockStatus(`已載入 ${stocks.length} 檔個股`);
-      setIsUpdating(true);
-      setStockStatus("正在背景更新股票清單...");
+      if (stocks.length > 0) {
+        setStockStatus(`⏳ 已載入 ${stocks.length} 檔，正在同步最新清單...`);
+      } else {
+        setStockStatus("⏳ 正在連線取得最新股票清單...");
+      }
       updateStocks().then((count) => {
         setIsUpdating(false);
         setStockStatus(`股票清單已更新 (共 ${count} 檔)`);
       }).catch(() => {
         setIsUpdating(false);
-        setStockStatus(`更新失敗，使用快取清單`);
+        setStockStatus(stocks.length > 0 ? `已載入快取清單 (共 ${stocks.length} 檔)` : "更新失敗，使用快取清單");
       });
     });
     return () => window.removeEventListener("keydown", handleKeyDown);

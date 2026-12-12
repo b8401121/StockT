@@ -8,7 +8,7 @@ import { stockService } from "../services/stockService";
 import { exportToHtmlFile } from "../utils/exportHtml";
 import twseFundamentals from "../utils/twse_mops_fundamentals.json";
 import { useAppTheme } from "../utils/theme";
-import { getCachedStocks, subscribeStocks, StockEntry } from "../utils/stocks";
+import { getCachedStocks, subscribeStocks, ensureStocksLoaded, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
 
 const fundamentalsMap: Record<string, any> = twseFundamentals as any;
 let STOCK_DB: StockEntry[] = getCachedStocks();
@@ -221,10 +221,21 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
   const [selectedStockForDetail, setSelectedStockForDetail] = useState<RankedAlphaStock | null>(null);
   const [auditMetrics, setAuditMetrics] = useState<ScanAuditMetrics | null>(null);
   const [provenanceReport, setProvenanceReport] = useState<DeterministicProvenanceReport | null>(null);
+  const [stocksInitLoading, setStocksInitLoading] = useState(() => getStocksLoadingState().loading && STOCK_DB.length === 0);
   const cancelRef = useRef(false);
 
   useEffect(() => {
-    return () => { cancelRef.current = true; };
+    const u1 = subscribeStocks((s) => {
+      if (s.length > 0) setStocksInitLoading(false);
+    });
+    const u2 = subscribeStocksLoading((st) => {
+      setStocksInitLoading(st.loading && STOCK_DB.length === 0);
+    });
+    return () => {
+      cancelRef.current = true;
+      u1();
+      u2();
+    };
   }, []);
 
   const startScan = async () => {
@@ -232,11 +243,15 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
     setScanning(true);
     setHasScanned(true);
     setProgress(0);
-    setProgressMsg("正在準備全市場 18 維多因子量化評估...");
+    setProgressMsg("⏳ 正在準備全市場 18 維多因子量化評估...");
     setResults([]);
     setProvenanceReport(null);
 
     try {
+      if (!STOCK_DB.length) {
+        setProgressMsg("⏳ 正在連線取得最新股票清單資料中...");
+        await ensureStocksLoaded();
+      }
       const allKeys = Array.from(
         new Set([...Object.keys(fundamentalsMap), ...STOCK_DB.map((s) => s.symbol.split(".")[0]).filter(Boolean)])
       );
@@ -768,11 +783,20 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
       <div className="scan-table-wrap">
         {results.length === 0 && !scanning ? (
           <div className="empty-state" style={{ height: "100%" }}>
-            <div className="empty-icon">{hasScanned ? "🔍" : "🧠"}</div>
+            <div className="empty-icon">{stocksInitLoading ? "⏳" : hasScanned ? "🔍" : "🧠"}</div>
             <div className="empty-text">
-              {hasScanned
+              {stocksInitLoading
+                ? "正在連線取得台股清單資料中，請稍候..."
+                : hasScanned
                 ? "在此產業範圍中目前無符合該篩選標準之標的，建議可切換至【🚀 FinLab 波段飆股】或【⭐⭐⭐⭐ 穩健多頭】查看更多優質標的！"
                 : "選擇掃描範圍與 AI 策略，點選「開始 AI 多因子量化掃描」執行全市場 18 維多因子評分與截面排名"}
+            </div>
+          </div>
+        ) : results.length === 0 && scanning ? (
+          <div className="empty-state" style={{ height: "100%" }}>
+            <div className="empty-icon">⏳</div>
+            <div className="empty-text" style={{ color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 700 }}>
+              {progressMsg || "正在連線取得股票資料並執行 18 維量化推論中..."}
             </div>
           </div>
         ) : (

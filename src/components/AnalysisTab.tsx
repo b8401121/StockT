@@ -14,7 +14,7 @@ import { evaluateAIAlpha } from "../utils/aiAlphaModel";
 import { HardwareBadge } from "./HardwareBadge";
 import { useAppTheme } from "../utils/theme";
 
-import { getCachedStocks, subscribeStocks, StockEntry } from "../utils/stocks";
+import { getCachedStocks, subscribeStocks, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
 import { getCompanyBusinessSummary } from "../utils/companyProfiles";
 
 // ─── 大盤與指數專用定義與說明字典 ─────────────────────────────────────────
@@ -315,11 +315,17 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
   const [ohlcv, setOhlcv] = useState<OhlcvData | null>(null);
   const [info, setInfo] = useState<StockInfoFull | null>(null);
   const [news, setNews] = useState<{ title: string; link: string }[]>([]);
+  const [newsLoading, setNewsLoading] = useState(false);
   const [error, setError] = useState("");
   const [suggestions, setSuggestions] = useState<{ title: string; desc: string; color: string }[]>([]);
   const [techScore, setTechScore] = useState(0);
   const [risks, setRisks] = useState<string[]>([]);
   const [stockDb, setStockDb] = useState<StockEntry[]>(STOCK_DB);
+  const [stocksBusy, setStocksBusy] = useState(() => {
+    const st = getStocksLoadingState();
+    return st.loading || st.updating;
+  });
+  const [inputFocused, setInputFocused] = useState(false);
   const [autocomplete, setAutocomplete] = useState<typeof STOCK_DB>([]);
   const [searchModalItems, setSearchModalItems] = useState<StockEntry[]>([]);
   
@@ -388,11 +394,18 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
 
   const ind = ohlcv ? calculateAllIndicators(ohlcv) : null;
 
-  // 訂閱股票清單更新
+  // 訂閱股票清單與載入狀態更新
   useEffect(() => {
-    return subscribeStocks((stocks) => {
+    const unsubStocks = subscribeStocks((stocks) => {
       setStockDb(stocks);
     });
+    const unsubState = subscribeStocksLoading((st) => {
+      setStocksBusy(st.loading || st.updating);
+    });
+    return () => {
+      unsubStocks();
+      unsubState();
+    };
   }, []);
 
   // 若由其他頁籤傳入代碼，自動分析
@@ -477,6 +490,8 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
     setError("");
     setOhlcv(null);
     setInfo(null);
+    setNews([]);
+    setNewsLoading(false);
     setAutocomplete([]);
     try {
       const data = await stockService.getStockData(target, "1y");
@@ -506,9 +521,11 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
 
       // 抓新聞
       const searchName = stockInfo.name || target.split(".")[0];
+      setNewsLoading(true);
       newsService.getNews(searchName)
         .then((n) => setNews(n))
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setNewsLoading(false));
     } catch (e: any) {
       setError(e?.message || String(e) || "無法連線取得該標的之即時行情資料，請檢查網路連線後重試。");
       setOhlcv(null);
@@ -673,10 +690,12 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
               className="input-field"
               value={query}
               onChange={(e) => onInput(e.target.value)}
+              onFocus={() => setInputFocused(true)}
+              onBlur={() => setTimeout(() => setInputFocused(false), 180)}
               onKeyDown={handleKey}
-              placeholder="代碼 / 名稱 (例如: 2330)"
+              placeholder={stockDb.length === 0 && stocksBusy ? "⏳ 取得股票清單資料中..." : "代碼 / 名稱 (例如: 2330)"}
             />
-            {autocomplete.length > 0 && (
+            {autocomplete.length > 0 ? (
               <div style={{
                 position: "absolute", top: "100%", left: 0, right: 0, zIndex: 200,
                 background: isWarm ? "#fffcf5" : "#1a1a2e", border: isWarm ? "1px solid rgba(140, 110, 80, 0.25)" : "1px solid rgba(255,255,255,0.12)",
@@ -693,7 +712,19 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
                   </div>
                 ))}
               </div>
-            )}
+            ) : inputFocused && query.trim().length > 0 && !loading ? (
+              <div style={{
+                position: "absolute", top: "100%", left: 0, right: 0, zIndex: 200,
+                background: isWarm ? "#fffcf5" : "#1a1a2e", border: isWarm ? "1px solid rgba(140, 110, 80, 0.25)" : "1px solid rgba(255,255,255,0.12)",
+                borderRadius: "var(--radius-sm)", padding: "10px 12px", fontSize: "0.80rem",
+                color: stocksBusy || stockDb.length === 0 ? (isWarm ? "#0284c7" : "#38bdf8") : "var(--text-muted)",
+                boxShadow: isWarm ? "0 10px 25px rgba(90, 60, 30, 0.12)" : "var(--shadow-card)",
+              }}>
+                {stocksBusy || stockDb.length === 0
+                  ? "⏳ 正在連線取得最新股票清單資料中，請稍候（或直接按 Enter 查詢）..."
+                  : "本地清單無相符名稱，按 Enter 可直接連線查詢此代號"}
+              </div>
+            ) : null}
           </div>
           <button className="btn btn-primary" onClick={() => doAnalysis()} disabled={loading}>
             {loading ? <span className="loading-spinner" /> : "分析"}
@@ -727,8 +758,10 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
 
           {!info && !loading && (
             <div className="empty-state">
-              <div className="empty-icon">📊</div>
-              <div className="empty-text">輸入股票代碼開始分析</div>
+              <div className="empty-icon">{stockDb.length === 0 && stocksBusy ? "⏳" : "📊"}</div>
+              <div className="empty-text">
+                {stockDb.length === 0 && stocksBusy ? "正在連線載入台股清單資料中..." : "輸入股票代碼開始分析"}
+              </div>
             </div>
           )}
 
@@ -1163,7 +1196,11 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
                   </a>
                 </div>
                 <div className="info-section-body">
-                  {news.length > 0 ? (
+                  {newsLoading ? (
+                    <div style={{ fontSize: "0.80rem", color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 600, padding: "6px 0" }}>
+                      ⏳ 正在連線取得相關新聞資料中...
+                    </div>
+                  ) : news.length > 0 ? (
                     <ul className="news-list">
                       {news.map((item, i) => (
                         <li className="news-item" key={i}>
