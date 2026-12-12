@@ -1,12 +1,12 @@
 {
   "provenance": {
-    "run_id": "RUN-PIT-1788039619790",
-    "git_commit": "c92dda5",
+    "run_id": "RUN-PIT-1796966200464",
+    "git_commit": "549f89d",
     "config_sha256": "0e80b50903deda83169ffc47daaf10e7e424296a3f728b0ada01e0a0baad7c55",
     "dataset_sha256": "a1da4d07780c42ec0ec5af8197e48e44776f17e544109f885d43467eb6b066ee",
-    "engine_sha256": "6877ef263ad4ee05aa42a4ac9674dfc1231bcbc6bfbaf4b1b90a08299906e4f1",
+    "engine_sha256": "4d207446f99bda6ac5a829fbbba99c759ec6d0b5b973cc41093699cd243b06b9",
     "engine_version": "v1.0.0-pit-audited",
-    "generated_at": "2026-08-29T21:40:19.967Z",
+    "generated_at": "2026-12-11T05:16:40.657Z",
     "audit_status": "AUDITED_VERIFIED_POINT_IN_TIME",
     "dataset_spec": "TWSE / TPEx / MOPS Point-in-Time Historical Database (Institutional Grade)",
     "benchmark": "^TWII (Synchronized T+1 Open to T+20 Close)"
@@ -101,7 +101,7 @@
       "benchmark_return_pct": 24.25,
       "net_alpha_pct": -6.07,
       "sharpe_ratio": 0.47,
-      "max_drawdown_pct": -2.8,
+      "max_drawdown_pct": -2.9,
       "friction_paid_ntd": 585070
     },
     {
@@ -176,7 +176,7 @@
       "benchmark_return_pct": -3.89,
       "net_alpha_pct": 13.08,
       "sharpe_ratio": 0.22,
-      "max_drawdown_pct": -6.6,
+      "max_drawdown_pct": -6.8,
       "friction_paid_ntd": 726084
     },
     {
@@ -204,33 +204,33 @@
     },
     {
       "raw_probability_min": 80,
-      "empirical_win_rate_pct": 54.8,
-      "sample_count": 555,
-      "avg_net_return_pct": 1.69
+      "empirical_win_rate_pct": 50,
+      "sample_count": 0,
+      "avg_net_return_pct": 0
     },
     {
       "raw_probability_min": 70,
-      "empirical_win_rate_pct": 50.8,
-      "sample_count": 398,
-      "avg_net_return_pct": 0.45
+      "empirical_win_rate_pct": 57.9,
+      "sample_count": 57,
+      "avg_net_return_pct": 1.52
     },
     {
       "raw_probability_min": 60,
-      "empirical_win_rate_pct": 59.8,
-      "sample_count": 87,
-      "avg_net_return_pct": 3.87
+      "empirical_win_rate_pct": 52.9,
+      "sample_count": 697,
+      "avg_net_return_pct": 1.26
     },
     {
       "raw_probability_min": 50,
-      "empirical_win_rate_pct": 50,
-      "sample_count": 0,
-      "avg_net_return_pct": 0
+      "empirical_win_rate_pct": 54.4,
+      "sample_count": 285,
+      "avg_net_return_pct": 1.68
     },
     {
       "raw_probability_min": 0,
-      "empirical_win_rate_pct": 50,
-      "sample_count": 0,
-      "avg_net_return_pct": 0
+      "empirical_win_rate_pct": 100,
+      "sample_count": 1,
+      "avg_net_return_pct": 11.11
     }
   ],
   "audit_metadata": {

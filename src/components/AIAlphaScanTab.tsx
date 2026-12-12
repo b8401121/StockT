@@ -1,7 +1,7 @@
 import { isTauri, mkMops, mkYahoo, OhlcvData } from "../utils/platform";
 import React, { useState, useRef, useEffect } from "react";
 import { StockInfoFull } from "../utils/analysis";
-import { evaluateAIAlpha, AIAlphaResult, fmtFixed, metricVal } from "../utils/aiAlphaModel";
+import { evaluateAIAlpha, AIAlphaResult, fmtFixed, metricVal, getWalkForwardCalibrationSummary } from "../utils/aiAlphaModel";
 import { HardwareBadge } from "./HardwareBadge";
 import { AddToWatchlistBtn } from "./AddToWatchlistBtn";
 import { stockService } from "../services/stockService";
@@ -90,38 +90,38 @@ function filterSymbolsByMarket(allKeys: string[], fundamentalsMap: Record<string
 const STRATEGIES = [
   {
     id: "strong_bull",
-    label: "⭐⭐⭐⭐⭐ 極致多頭 (勝率 ≥ 68%)",
-    filterFn: (s: AIAlphaResult) => s.winRatePct >= 68.0,
+    label: "⭐⭐⭐⭐⭐ 極致多頭 (校準勝率 ≥ 62%)",
+    filterFn: (s: AIAlphaResult) => s.winRatePct >= 62.0,
   },
   {
     id: "solid_bull",
-    label: "⭐⭐⭐⭐ 穩健多頭 (勝率 ≥ 58%)",
-    filterFn: (s: AIAlphaResult) => s.winRatePct >= 58.0,
+    label: "⭐⭐⭐⭐ 穩健多頭 (校準勝率 ≥ 56%)",
+    filterFn: (s: AIAlphaResult) => s.winRatePct >= 56.0,
   },
   {
     id: "finlab_momentum",
     label: "🚀 FinLab 波段飆股 (動能加分 + 基本面正向)",
     filterFn: (s: AIAlphaResult, info: StockInfoFull) =>
-      s.winRatePct >= 55 && (metricVal(info.roe) ?? 0) >= 0.08 && (metricVal(info.eps) ?? 0) > 0,
+      s.winRatePct >= 54 && (metricVal(info.roe) ?? 0) >= 0.08 && (metricVal(info.eps) ?? 0) > 0,
   },
   {
     id: "value_alpha",
     label: "💎 價值高勝率 (高 ROE ≥ 12% + 本益比合理 ≤ 25)",
     filterFn: (s: AIAlphaResult, info: StockInfoFull) =>
-      s.winRatePct >= 55 &&
+      s.winRatePct >= 54 &&
       (metricVal(info.roe) ?? 0) >= 0.12 &&
       (metricVal(info.tw_pe ?? info.pe) ?? 20) <= 25,
   },
   {
     id: "growth_alpha",
-    label: "📈 雙重擴張成長 (營收 YoY ≥ 10% + 勝率 ≥ 58%)",
+    label: "📈 雙重擴張成長 (營收 YoY ≥ 10% + 勝率 ≥ 55%)",
     filterFn: (s: AIAlphaResult, info: StockInfoFull) =>
-      s.winRatePct >= 58 && (metricVal(info.revenue_growth) ?? 0) >= 0.10,
+      s.winRatePct >= 55 && (metricVal(info.revenue_growth) ?? 0) >= 0.10,
   },
   {
     id: "landmine_risk",
-    label: "⚠️ 偏空避險名單 (勝率 ≤ 48% / 虧損地雷)",
-    filterFn: (s: AIAlphaResult) => s.winRatePct <= 48 || s.convictionTier.includes("偏空避險"),
+    label: "⚠️ 偏空避險名單 (校準勝率 ≤ 49% / 虧損地雷)",
+    filterFn: (s: AIAlphaResult) => s.winRatePct <= 49 || s.convictionTier.includes("偏空避險"),
   },
 ];
 
@@ -593,6 +593,51 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
           </div>
           <span className="progress-label" style={{ fontSize: "0.78rem", minWidth: "160px" }}>{progressMsg}</span>
         </div>
+
+        {/* 📐 Walk-Forward 實證回測自動校準狀態列 */}
+        {(() => {
+          const wf = getWalkForwardCalibrationSummary();
+          const isHealthy = wf.healthStatus === "CALIBRATED_VERIFIED";
+          return (
+            <div style={{
+              marginTop: "8px",
+              padding: "6px 12px",
+              borderRadius: "6px",
+              background: isWarm ? "rgba(21, 128, 61, 0.06)" : "rgba(16, 185, 129, 0.08)",
+              border: isWarm ? "1px solid rgba(21, 128, 61, 0.22)" : "1px solid rgba(52, 211, 153, 0.25)",
+              fontSize: "0.73rem",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "8px",
+              color: isWarm ? "#292524" : "#cbd5e1"
+            }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <span style={{ fontWeight: 700, color: isWarm ? "#15803d" : "#34d399" }}>
+                  📐 Walk-Forward 自動校準 (PAVA Isotonic)
+                </span>
+                <span style={{
+                  fontSize: "0.68rem",
+                  padding: "1px 6px",
+                  borderRadius: "4px",
+                  fontWeight: 700,
+                  background: isHealthy ? (isWarm ? "rgba(21,128,61,0.12)" : "rgba(34,197,94,0.18)") : "rgba(245,158,11,0.2)",
+                  color: isHealthy ? (isWarm ? "#15803d" : "#4ade80") : "#fbbf24"
+                }}>
+                  {isHealthy ? "✅ CALIBRATED_VERIFIED" : "⚠️ DRIFT_WARNING"}
+                </span>
+                <span>{wf.foldsCount}折 OOS (n={wf.totalOosSamples})</span>
+                <span>Brier: <b>{wf.brierBefore.toFixed(4)} → {wf.brierAfter.toFixed(4)}</b> ({wf.brierImprovementPct >= 0 ? "+" : ""}{wf.brierImprovementPct.toFixed(1)}%)</span>
+                <span>ECE 誤差: <b>{wf.eceBeforePct.toFixed(2)}% → {wf.eceAfterPct.toFixed(2)}%</b></span>
+                <span>OOS Rank IC: <b>{wf.meanOosRankIc >= 0 ? "+" : ""}{wf.meanOosRankIc.toFixed(4)}</b> (ICIR {wf.oosIcir.toFixed(2)})</span>
+              </div>
+              <span style={{ fontSize: "0.68rem", color: isWarm ? "#57534e" : "#94a3b8" }}>
+                {wf.calibrationId}
+              </span>
+            </div>
+          );
+        })()}
 
         {/* 📊 嚴格守恆 Scan Pipeline Audit 漏斗統計面板 */}
         {auditMetrics && (

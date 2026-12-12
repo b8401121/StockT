@@ -1,0 +1,280 @@
+{
+  "provenance": {
+    "calibration_id": "WFCAL-20261211-549f89d",
+    "methodology": "Walk-Forward Expanding-Window Isotonic (PAVA) Calibration with Empirical Bayes Shrinkage",
+    "git_commit": "549f89d",
+    "config_sha256": "0e80b50903deda83169ffc47daaf10e7e424296a3f728b0ada01e0a0baad7c55",
+    "dataset_sha256": "a1da4d07780c42ec0ec5af8197e48e44776f17e544109f885d43467eb6b066ee",
+    "engine_sha256": "90278d7744d0a46a3452ba162ac8fc8f10e31cbb07e0ffa56a6d8716017f1b2e",
+    "generated_at": "2026-12-11T05:16:39.215Z",
+    "dataset_period": "2018-01-02 ~ 2026-08-28",
+    "friction_bps": 49.25
+  },
+  "oos_validation_summary": {
+    "folds_count": 5,
+    "total_historical_samples": 1040,
+    "total_oos_samples": 550,
+    "brier_before": 0.25573,
+    "brier_after": 0.24824,
+    "brier_improvement_pct": 2.93,
+    "ece_before_pct": 8.62,
+    "ece_after_pct": 1.23,
+    "mean_oos_rank_ic": 0.0635,
+    "oos_icir": 0.754,
+    "calibration_health_status": "CALIBRATED_VERIFIED"
+  },
+  "folds": [
+    {
+      "fold_id": "WF-2022",
+      "train_period": "2018-01-02 ~ 2021-12-31",
+      "test_year": 2022,
+      "train_samples": 480,
+      "test_samples": 130,
+      "empirical_win_rate_pct": 57.69,
+      "brier_before": 0.25002,
+      "brier_after": 0.24723,
+      "ece_before_pct": 8.77,
+      "ece_after_pct": 5.61,
+      "oos_rank_ic": 0.1734
+    },
+    {
+      "fold_id": "WF-2023",
+      "train_period": "2018-01-02 ~ 2022-12-31",
+      "test_year": 2023,
+      "train_samples": 610,
+      "test_samples": 120,
+      "empirical_win_rate_pct": 56.67,
+      "brier_before": 0.2499,
+      "brier_after": 0.24682,
+      "ece_before_pct": 9.8,
+      "ece_after_pct": 3.56,
+      "oos_rank_ic": 0.0435
+    },
+    {
+      "fold_id": "WF-2024",
+      "train_period": "2018-01-02 ~ 2023-12-31",
+      "test_year": 2024,
+      "train_samples": 730,
+      "test_samples": 120,
+      "empirical_win_rate_pct": 56.67,
+      "brier_before": 0.24924,
+      "brier_after": 0.24514,
+      "ece_before_pct": 6.91,
+      "ece_after_pct": 2.5,
+      "oos_rank_ic": 0.0759
+    },
+    {
+      "fold_id": "WF-2025",
+      "train_period": "2018-01-02 ~ 2024-12-31",
+      "test_year": 2025,
+      "train_samples": 850,
+      "test_samples": 110,
+      "empirical_win_rate_pct": 49.09,
+      "brier_before": 0.26812,
+      "brier_after": 0.25282,
+      "ece_before_pct": 14.2,
+      "ece_after_pct": 5.43,
+      "oos_rank_ic": 0.085
+    },
+    {
+      "fold_id": "WF-2026",
+      "train_period": "2018-01-02 ~ 2025-12-31",
+      "test_year": 2026,
+      "train_samples": 960,
+      "test_samples": 70,
+      "empirical_win_rate_pct": 51.43,
+      "brier_before": 0.26794,
+      "brier_after": 0.25067,
+      "ece_before_pct": 16.73,
+      "ece_after_pct": 2.59,
+      "oos_rank_ic": -0.0602
+    }
+  ],
+  "calibration_knots": [
+    {
+      "raw_prob_pct": 57.54,
+      "calibrated_win_rate_pct": 52.75,
+      "expected_net_return_pct": 1.17,
+      "expected_alpha_pct": 0.62,
+      "sample_count": 416
+    },
+    {
+      "raw_prob_pct": 66.6,
+      "calibrated_win_rate_pct": 53.83,
+      "expected_net_return_pct": 1.64,
+      "expected_alpha_pct": 1.05,
+      "sample_count": 520
+    },
+    {
+      "raw_prob_pct": 70.25,
+      "calibrated_win_rate_pct": 56.41,
+      "expected_net_return_pct": 1.06,
+      "expected_alpha_pct": 0.89,
+      "sample_count": 104
+    }
+  ],
+  "factor_ic_diagnostics": [
+    {
+      "name": "momentum20",
+      "label": "20日波段動能",
+      "category": "OHLCV",
+      "mean_oos_rank_ic": 0.0844,
+      "oos_icir": 0.95,
+      "latest_fold_ic": -0.0678,
+      "drift_status": "DECAYING"
+    },
+    {
+      "name": "momentum60",
+      "label": "60日季波段動能",
+      "category": "OHLCV",
+      "mean_oos_rank_ic": -0.0054,
+      "oos_icir": -0.049,
+      "latest_fold_ic": -0.1675,
+      "drift_status": "DECAYING"
+    },
+    {
+      "name": "momentum120",
+      "label": "120日半年波段動能",
+      "category": "OHLCV",
+      "mean_oos_rank_ic": -0.0392,
+      "oos_icir": -1.166,
+      "latest_fold_ic": -0.0744,
+      "drift_status": "DECAYING"
+    },
+    {
+      "name": "MA20",
+      "label": "月線 (MA20) 乖離率",
+      "category": "OHLCV",
+      "mean_oos_rank_ic": 0.039,
+      "oos_icir": 0.391,
+      "latest_fold_ic": -0.0635,
+      "drift_status": "DECAYING"
+    },
+    {
+      "name": "MA60",
+      "label": "季線 (MA60) 乖離率",
+      "category": "OHLCV",
+      "mean_oos_rank_ic": 0.0558,
+      "oos_icir": 0.775,
+      "latest_fold_ic": -0.0277,
+      "drift_status": "DECAYING"
+    },
+    {
+      "name": "MA120",
+      "label": "半年線 (MA120) 位階",
+      "category": "OHLCV",
+      "mean_oos_rank_ic": 0.0385,
+      "oos_icir": 0.379,
+      "latest_fold_ic": -0.1112,
+      "drift_status": "DECAYING"
+    },
+    {
+      "name": "MA240",
+      "label": "年線 (MA240) 牛熊分界",
+      "category": "OHLCV",
+      "mean_oos_rank_ic": 0.0229,
+      "oos_icir": 0.32,
+      "latest_fold_ic": 0.0205,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "VolumeSurge",
+      "label": "5日均量比 (Volume Surge)",
+      "category": "OHLCV",
+      "mean_oos_rank_ic": 0.0083,
+      "oos_icir": 0.305,
+      "latest_fold_ic": 0.0138,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "ROE",
+      "label": "股東權益報酬率 (ROE)",
+      "category": "Fundamental",
+      "mean_oos_rank_ic": 0,
+      "oos_icir": 0,
+      "latest_fold_ic": 0,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "GrossMargins",
+      "label": "營業毛利率",
+      "category": "Fundamental",
+      "mean_oos_rank_ic": 0,
+      "oos_icir": 0,
+      "latest_fold_ic": 0,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "OperatingMargins",
+      "label": "營業利益率",
+      "category": "Fundamental",
+      "mean_oos_rank_ic": 0,
+      "oos_icir": 0,
+      "latest_fold_ic": 0,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "RevenueGrowthYoY",
+      "label": "營收年成長率 (YoY)",
+      "category": "Fundamental",
+      "mean_oos_rank_ic": 0,
+      "oos_icir": 0,
+      "latest_fold_ic": 0,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "DebtToEquity",
+      "label": "負債淨值比 (Debt to Equity)",
+      "category": "Safety",
+      "mean_oos_rank_ic": 0,
+      "oos_icir": 0,
+      "latest_fold_ic": 0,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "CurrentRatio",
+      "label": "流動比率 (Current Ratio)",
+      "category": "Safety",
+      "mean_oos_rank_ic": 0,
+      "oos_icir": 0,
+      "latest_fold_ic": 0,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "FCF",
+      "label": "自由現金流 (Free Cash Flow)",
+      "category": "Fundamental",
+      "mean_oos_rank_ic": 0,
+      "oos_icir": 0,
+      "latest_fold_ic": 0,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "PE",
+      "label": "本益比 (P/E)",
+      "category": "Valuation",
+      "mean_oos_rank_ic": 0.0082,
+      "oos_icir": 0.096,
+      "latest_fold_ic": 0.0315,
+      "drift_status": "STABLE"
+    },
+    {
+      "name": "PB",
+      "label": "股價淨值比 (P/B)",
+      "category": "Valuation",
+      "mean_oos_rank_ic": 0.0435,
+      "oos_icir": 0.497,
+      "latest_fold_ic": 0.0795,
+      "drift_status": "STRONG"
+    },
+    {
+      "name": "Dividend Yield",
+      "label": "現金殖利率",
+      "category": "Valuation",
+      "mean_oos_rank_ic": 0,
+      "oos_icir": 0,
+      "latest_fold_ic": 0,
+      "drift_status": "STABLE"
+    }
+  ]
+}

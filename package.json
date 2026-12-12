@@ -11,6 +11,7 @@
     "build-update": "node build-update.js",
     "backtest:run": "node scripts/run_backtest.mjs",
     "backtest:audit": "node scripts/audit_backtest.mjs",
+    "backtest:calibrate": "node scripts/run_walkforward_calibration.mjs",
     "backtest:oos": "node scripts/evaluate_oos_ablation.mjs",
     "backtest:validate": "node scripts/statistical_alpha_validator.mjs",
     "backtest:placebo": "node scripts/negative_control_experiment.mjs",
