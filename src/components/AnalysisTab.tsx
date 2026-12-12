@@ -15,7 +15,8 @@ import { HardwareBadge } from "./HardwareBadge";
 import { useAppTheme } from "../utils/theme";
 
 import { getCachedStocks, subscribeStocks, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
-import { getCompanyBusinessSummary } from "../utils/companyProfiles";
+import { getCompanyBusinessSummary, isBoilerplateSummary } from "../utils/companyProfiles";
+import { fetchLiveCompanyProfile, LiveCompanyProfile } from "../utils/platform";
 
 // ─── 大盤與指數專用定義與說明字典 ─────────────────────────────────────────
 const INDEX_INFO_MAP: Record<string, { name: string; region: string; type: string; desc: string }> = {
@@ -316,6 +317,8 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
   const [info, setInfo] = useState<StockInfoFull | null>(null);
   const [news, setNews] = useState<{ title: string; link: string }[]>([]);
   const [newsLoading, setNewsLoading] = useState(false);
+  const [liveProfile, setLiveProfile] = useState<LiveCompanyProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
   const [error, setError] = useState("");
   const [suggestions, setSuggestions] = useState<{ title: string; desc: string; color: string }[]>([]);
   const [techScore, setTechScore] = useState(0);
@@ -492,6 +495,8 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
     setInfo(null);
     setNews([]);
     setNewsLoading(false);
+    setLiveProfile(null);
+    setProfileLoading(false);
     setAutocomplete([]);
     try {
       const data = await stockService.getStockData(target, "1y");
@@ -526,6 +531,21 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
         .then((n) => setNews(n))
         .catch(() => {})
         .finally(() => setNewsLoading(false));
+
+      // 即時抓取官方公司基本資料（取代空洞罐頭介紹，並補齊所屬產業）
+      if (!isIdxTarget) {
+        const activeSym = stockInfo.symbol || target;
+        setProfileLoading(true);
+        fetchLiveCompanyProfile(activeSym)
+          .then((prof) => {
+            setLiveProfile(prof);
+            if (prof?.industry) {
+              setInfo((prev) => (prev && !prev.sector ? { ...prev, sector: prof.industry } : prev));
+            }
+          })
+          .catch(() => {})
+          .finally(() => setProfileLoading(false));
+      }
     } catch (e: any) {
       setError(e?.message || String(e) || "無法連線取得該標的之即時行情資料，請檢查網路連線後重試。");
       setOhlcv(null);
@@ -1162,15 +1182,98 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
                     );
                   })()}
 
-                  {/* 業務介紹 */}
+                  {/* 業務介紹（優先顯示即時抓取之官方基本資料，徹底淘汰空洞罐頭文案） */}
                   {(() => {
                     const coId = info.symbol.split(".")[0];
-                    const summary = getCompanyBusinessSummary(coId, info.symbol, info.name || info.symbol, info.sector || undefined);
+                    const curatedSummary = getCompanyBusinessSummary(coId, info.symbol, info.name || info.symbol, info.sector || undefined);
+                    const rawSummary = !isBoilerplateSummary(info.long_business_summary) ? (info.long_business_summary || "").trim() : "";
+                    const profileUrl = `https://tw.stock.yahoo.com/quote/${encodeURIComponent(info.symbol)}/profile`;
+
                     return (
                       <div className="info-section">
-                        <div className="info-section-header"><span style={{ color: isWarm ? "#9a3412" : "#ffffff", fontWeight: 800 }}>🏢 四、公司業務與營業項目介紹</span> <span style={{ fontSize: "0.80rem", color: isWarm ? "#0369a1" : "#93c5fd", fontWeight: 600 }}>(官方公開資訊與產業深度分析)</span></div>
-                        <div className="info-section-body" style={{ fontSize: "0.86rem", color: isWarm ? "#292524" : "#e2e8f0", lineHeight: 1.75, whiteSpace: "pre-line", padding: "10px 14px", background: isWarm ? "rgba(255, 255, 255, 0.95)" : "rgba(15, 23, 42, 0.4)", border: isWarm ? "1px solid rgba(140, 110, 80, 0.15)" : "none", borderRadius: "6px" }}>
-                          {summary}
+                        <div className="info-section-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                          <div>
+                            <span style={{ color: isWarm ? "#9a3412" : "#ffffff", fontWeight: 800 }}>🏢 四、公司業務與營業項目介紹</span>{" "}
+                            <span style={{ fontSize: "0.76rem", color: isWarm ? "#0369a1" : "#93c5fd", fontWeight: 600 }}>(官方公開基本資料)</span>
+                          </div>
+                          <a
+                            href={profileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              stockService.openUrl(profileUrl);
+                            }}
+                            style={{ fontSize: "0.72rem", color: "var(--accent-blue)", textDecoration: "none", fontWeight: 500, whiteSpace: "nowrap" }}
+                          >
+                            基本資料 ↗
+                          </a>
+                        </div>
+                        <div className="info-section-body" style={{ fontSize: "0.85rem", color: isWarm ? "#292524" : "#e2e8f0", lineHeight: 1.7, padding: "10px 14px", background: isWarm ? "rgba(255, 255, 255, 0.95)" : "rgba(15, 23, 42, 0.4)", border: isWarm ? "1px solid rgba(140, 110, 80, 0.15)" : "none", borderRadius: "6px" }}>
+                          {profileLoading && !liveProfile && !rawSummary && !curatedSummary ? (
+                            <div style={{ color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 600 }}>
+                              ⏳ 正在連線取得官方公司基本資料中...
+                            </div>
+                          ) : (
+                            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                              {liveProfile && (
+                                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                                  {liveProfile.industry && (
+                                    <div><b style={{ color: isWarm ? "#0369a1" : "#38bdf8" }}>【產業類別】</b>{liveProfile.industry}</div>
+                                  )}
+                                  {liveProfile.business && (
+                                    <div><b style={{ color: isWarm ? "#0369a1" : "#38bdf8" }}>【主要經營業務】</b>{liveProfile.business}</div>
+                                  )}
+                                  {(liveProfile.foundedDate || liveProfile.listedDate) && (
+                                    <div style={{ fontSize: "0.80rem", color: isWarm ? "#57534e" : "#cbd5e1" }}>
+                                      {liveProfile.foundedDate && <span>成立時間：{liveProfile.foundedDate}</span>}
+                                      {liveProfile.foundedDate && liveProfile.listedDate && <span> ｜ </span>}
+                                      {liveProfile.listedDate && <span>掛牌日期：{liveProfile.listedDate}</span>}
+                                    </div>
+                                  )}
+                                  {(liveProfile.chairman || liveProfile.ceo) && (
+                                    <div style={{ fontSize: "0.80rem", color: isWarm ? "#57534e" : "#cbd5e1" }}>
+                                      {liveProfile.chairman && <span>董事長：{liveProfile.chairman}</span>}
+                                      {liveProfile.chairman && liveProfile.ceo && <span> ｜ </span>}
+                                      {liveProfile.ceo && <span>總經理：{liveProfile.ceo}</span>}
+                                    </div>
+                                  )}
+                                  {liveProfile.website && (
+                                    <div style={{ fontSize: "0.80rem" }}>
+                                      <span style={{ color: isWarm ? "#57534e" : "#cbd5e1" }}>公司網站：</span>
+                                      <a
+                                        href={liveProfile.website}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          stockService.openUrl(liveProfile.website!);
+                                        }}
+                                        style={{ color: "var(--accent-blue)", textDecoration: "underline" }}
+                                      >
+                                        {liveProfile.website}
+                                      </a>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              {rawSummary && rawSummary !== liveProfile?.business && (
+                                <div style={{ whiteSpace: "pre-line", borderTop: liveProfile ? (isWarm ? "1px dashed rgba(140,110,80,0.22)" : "1px dashed rgba(255,255,255,0.12)") : "none", paddingTop: liveProfile ? "6px" : 0 }}>
+                                  {rawSummary}
+                                </div>
+                              )}
+                              {!rawSummary && curatedSummary && (
+                                <div style={{ whiteSpace: "pre-line", borderTop: liveProfile ? (isWarm ? "1px dashed rgba(140,110,80,0.22)" : "1px dashed rgba(255,255,255,0.12)") : "none", paddingTop: liveProfile ? "6px" : 0 }}>
+                                  {curatedSummary}
+                                </div>
+                              )}
+                              {!liveProfile && !rawSummary && !curatedSummary && (
+                                <div style={{ color: "var(--text-muted)", fontSize: "0.80rem" }}>
+                                  暫無官方詳細業務資料，請點擊右上角「基本資料 ↗」直接查看。
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );

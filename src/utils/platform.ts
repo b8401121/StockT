@@ -766,6 +766,85 @@ async function fetchWebStockData(symbol: string, range = "1y"): Promise<StockDat
   return result;
 }
 
+export interface LiveCompanyProfile {
+  companyName?: string;
+  industry?: string;
+  business?: string;
+  foundedDate?: string;
+  listedDate?: string;
+  chairman?: string;
+  ceo?: string;
+  capital?: string;
+  website?: string;
+  address?: string;
+}
+
+const profileMemoryCache = new Map<string, { profile: LiveCompanyProfile | null; expireAt: number }>();
+
+/**
+ * 即時抓取 Yahoo 奇摩股市「基本資料」官方頁面（涵蓋上市/上櫃/興櫃真實公司營業項目與基本資訊）
+ */
+export async function fetchLiveCompanyProfile(symbol: string): Promise<LiveCompanyProfile | null> {
+  const sym = (symbol || "").trim().toUpperCase();
+  if (!sym || sym.startsWith("^") || sym.endsWith(".SS")) return null;
+
+  const cached = profileMemoryCache.get(sym);
+  if (cached && cached.expireAt > Date.now()) {
+    return cached.profile;
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 8500);
+    const target = `https://r.jina.ai/https://tw.stock.yahoo.com/quote/${encodeURIComponent(sym)}/profile`;
+    const res = await fetch(target, { signal: ctrl.signal });
+    clearTimeout(tid);
+    if (!res.ok) return null;
+
+    const md = await res.text();
+    const lines = md.split(/\r?\n/).map((l) => l.trim());
+    const extractField = (label: string): string | undefined => {
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i] === label) {
+          for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+            if (lines[j] && lines[j] !== "--") {
+              return lines[j];
+            }
+          }
+        }
+      }
+      return undefined;
+    };
+
+    const rawWebsite = extractField("公司網站");
+    let website: string | undefined;
+    if (rawWebsite) {
+      const m = rawWebsite.match(/\((https?:\/\/[^)\s]+)\)/) || rawWebsite.match(/(https?:\/\/[^\s]+)/);
+      website = m ? m[1] : undefined;
+    }
+
+    const profile: LiveCompanyProfile = {
+      companyName: extractField("公司名稱"),
+      industry: extractField("產業類別"),
+      business: extractField("主要經營業務"),
+      foundedDate: extractField("成立時間"),
+      listedDate: extractField("掛牌日期"),
+      chairman: extractField("董事長"),
+      ceo: extractField("總經理"),
+      capital: extractField("實收資本額"),
+      website,
+      address: extractField("公司地址"),
+    };
+
+    const hasUseful = Boolean(profile.business || profile.industry || profile.foundedDate || profile.chairman);
+    const out = hasUseful ? profile : null;
+    profileMemoryCache.set(sym, { profile: out, expireAt: Date.now() + 30 * 60 * 1000 });
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 跨平台 invoke 調度函式
  */
