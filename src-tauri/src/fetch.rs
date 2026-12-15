@@ -1016,7 +1016,7 @@ pub async fn fetch_market_overview() -> Result<Vec<MarketOverviewItem>, String> 
     let semaphore = Arc::new(tokio::sync::Semaphore::new(6));
 
     let symbols = vec![
-        "^TWII", "^TWOII", "TSM", "^GSPC", "^SOX", "^IXIC", "^DJI", "^VIX", "^TNX",
+        "^TWII", "^TWOII", "TSM", "EWT", "^GSPC", "^SOX", "^IXIC", "^DJI", "^VIX", "^TNX", "EEM",
         "^N225", "^KS11", "^HSI", "000001.SS", "^FTSE", "^GDAXI", "^FCHI",
     ];
 

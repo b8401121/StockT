@@ -9,6 +9,7 @@ import { exportToHtmlFile } from "../utils/exportHtml";
 import twseFundamentals from "../utils/twse_mops_fundamentals.json";
 import { useAppTheme } from "../utils/theme";
 import { getCachedStocks, subscribeStocks, ensureStocksLoaded, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
+import { isMsciTaiwanStock } from "../utils/msciTaiwan";
 
 const fundamentalsMap: Record<string, any> = twseFundamentals as any;
 let STOCK_DB: StockEntry[] = getCachedStocks();
@@ -49,6 +50,7 @@ export interface ScanAuditMetrics {
 
 const MARKETS = [
   { label: "全部上市+上櫃+興櫃", value: "ALL" },
+  { label: "🌐 MSCI 台灣成分股 (外資核心權值)", value: "MSCI" },
   { label: "全部上市股 (.TW)", value: "TW" },
   { label: "全部上櫃股 (.TWO)", value: "TWO" },
   { label: "全部興櫃股", value: "EMG" },
@@ -86,6 +88,7 @@ function filterSymbolsByMarket(allKeys: string[], fundamentalsMap: Record<string
     const code = k.replace(/\D/g, "");
     if (!code || code.length > 5) return false;
     if (m === "ALL") return true;
+    if (m === "MSCI") return isMsciTaiwanStock(code);
     if (m === "TW" || m === "TWSE") return sym.endsWith(".TW");
     if (m === "TWO" || m === "TPEX") return sym.endsWith(".TWO") && dbEntry?.market !== "興櫃";
     if (m === "EMG") return dbEntry?.market === "興櫃";
@@ -831,7 +834,14 @@ export const AIAlphaScanTab: React.FC<AIAlphaScanTabProps> = ({ onAnalyze }) => 
                       </span>
                     </td>
                     <td style={{ color: "var(--accent-blue)", fontWeight: 700 }}>{cleanSym}</td>
-                    <td style={{ fontWeight: 600 }}>{r.name}</td>
+                    <td style={{ fontWeight: 600 }}>
+                      {r.name}
+                      {isMsciTaiwanStock(cleanSym) && (
+                        <span style={{ marginLeft: "5px", fontSize: "0.66rem", padding: "1px 5px", borderRadius: "8px", background: isWarm ? "rgba(2, 132, 199, 0.12)" : "rgba(56, 189, 248, 0.18)", color: isWarm ? "#0369a1" : "#38bdf8", fontWeight: 700 }}>
+                          MSCI
+                        </span>
+                      )}
+                    </td>
                     <td>
                       <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                         <span className="badge" style={{

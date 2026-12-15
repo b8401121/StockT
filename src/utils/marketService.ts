@@ -43,6 +43,7 @@ export const GLOBAL_INDICES: MarketIndexMeta[] = [
   { symbol: "^TWII", name: "加權指數 (TAIEX)", category: "tw", flag: "🇹🇼", description: "台灣證券交易所發行量加權股價指數" },
   { symbol: "^TWOII", name: "櫃買指數 (TPEx)", category: "tw", flag: "🇹🇼", description: "台灣證券櫃檯買賣中心指數" },
   { symbol: "TSM", name: "台積電 ADR (TSMC)", category: "tw", flag: "🇹🇼", description: "台積電美股存託憑證 (台股重要先行指標)", currency: "USD" },
+  { symbol: "EWT", name: "MSCI 台灣 (EWT)", category: "tw", flag: "🌐", description: "iShares MSCI 台灣 ETF (美股夜盤外資對台股整體權值態度指標)", currency: "USD" },
   
   // 🇺🇸 美國市場
   { symbol: "^GSPC", name: "標普 500 (S&P 500)", category: "us", flag: "🇺🇸", description: "美股大盤最具代表性之五百大企業指數" },
@@ -53,6 +54,7 @@ export const GLOBAL_INDICES: MarketIndexMeta[] = [
   // 宏觀 / 風險指標
   { symbol: "^VIX", name: "恐慌指數 (VIX)", category: "macro", flag: "⚠️", description: "S&P 500 波動率指數 (<20 安全, >30 恐慌)", isRateOrVix: true },
   { symbol: "^TNX", name: "美國 10 年期公債殖利率", category: "macro", flag: "💵", description: "全球無風險利率與資金成本之基準錨", isRateOrVix: true },
+  { symbol: "EEM", name: "MSCI 新興市場 (EEM)", category: "macro", flag: "🌍", description: "iShares MSCI 新興市場 ETF (外資流入/流出亞股資金風向)", currency: "USD" },
 
   // 🌏 亞太市場
   { symbol: "^N225", name: "日經 225 (Nikkei)", category: "asia", flag: "🇯🇵", description: "日本東京證券交易所旗艦指數" },

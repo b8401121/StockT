@@ -17,6 +17,7 @@ import {
 } from "../utils/marketService";
 import { calcSMA } from "../utils/indicators";
 import { useAppTheme } from "../utils/theme";
+import { getMsciRebalanceStatus } from "../utils/msciTaiwan";
 
 interface MarketOverviewTabProps {
   onNavigateToAnalysis: (symbol: string) => void;
@@ -339,17 +340,21 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
     return quotes.filter((q) => q.category === activeCategory);
   }, [quotes, activeCategory]);
 
-  // 全球關鍵指標衍生計算 (SOX / VIX / TNX / TSM)
+  // 全球關鍵指標衍生計算 (SOX / VIX / TNX / TSM / MSCI EWT / MSCI EEM)
   const macroStats = useMemo(() => {
     const vix = quotes.find((q) => q.symbol === "^VIX");
     const sox = quotes.find((q) => q.symbol === "^SOX");
     const tsm = quotes.find((q) => q.symbol === "TSM");
+    const ewt = quotes.find((q) => q.symbol === "EWT");
+    const eem = quotes.find((q) => q.symbol === "EEM");
     const tnx = quotes.find((q) => q.symbol === "^TNX");
     const gspc = quotes.find((q) => q.symbol === "^GSPC");
     const twii = quotes.find((q) => q.symbol === "^TWII");
 
-    return { vix, sox, tsm, tnx, gspc, twii };
+    return { vix, sox, tsm, ewt, eem, tnx, gspc, twii };
   }, [quotes]);
+
+  const msciStatus = useMemo(() => getMsciRebalanceStatus(), []);
 
   return (
     <div className="market-overview-tab" style={{ padding: "16px 24px", minHeight: "100%", boxSizing: "border-box" }}>
@@ -409,36 +414,40 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
           borderRadius: "10px", padding: "12px 16px", display: "flex", flexDirection: "column", gap: "6px"
         }}>
           <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
-            <span>🇹🇼</span> 台股開盤聯動風向
+            <span>🇹🇼</span> 台股開盤聯動風向（含 MSCI 外資夜盤）
           </div>
-          {loading && !macroStats.sox && !macroStats.tsm ? (
+          {loading && !macroStats.sox && !macroStats.tsm && !macroStats.ewt ? (
             <div style={{ fontSize: "0.84rem", color: isWarm ? "#0284c7" : "#38bdf8", fontWeight: 600, padding: "8px 0" }}>
               ⏳ 正在連線取得資料中...
             </div>
           ) : (
             <>
-              <div style={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
-                <span style={{ fontSize: "0.88rem", color: "var(--text-primary)", fontWeight: 600 }}>
+              <div style={{ display: "flex", alignItems: "baseline", gap: "8px", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "0.84rem", color: "var(--text-primary)", fontWeight: 600 }}>
                   費半 {macroStats.sox && macroStats.sox.price > 0 ? `${macroStats.sox.changePct >= 0 ? "+" : ""}${macroStats.sox.changePct.toFixed(2)}%` : (loading || refreshing ? "取得中..." : "-")}
                 </span>
                 <span style={{ color: isWarm ? "rgba(120, 90, 60, 0.25)" : "rgba(255,255,255,0.2)" }}>｜</span>
-                <span style={{ fontSize: "0.88rem", color: "var(--text-primary)", fontWeight: 600 }}>
+                <span style={{ fontSize: "0.84rem", color: "var(--text-primary)", fontWeight: 600 }}>
                   台積ADR {macroStats.tsm && macroStats.tsm.price > 0 ? `${macroStats.tsm.changePct >= 0 ? "+" : ""}${macroStats.tsm.changePct.toFixed(2)}%` : (loading || refreshing ? "取得中..." : "-")}
+                </span>
+                <span style={{ color: isWarm ? "rgba(120, 90, 60, 0.25)" : "rgba(255,255,255,0.2)" }}>｜</span>
+                <span style={{ fontSize: "0.84rem", color: isWarm ? "#0369a1" : "#38bdf8", fontWeight: 700 }}>
+                  MSCI台灣(EWT) {macroStats.ewt && macroStats.ewt.price > 0 ? `${macroStats.ewt.changePct >= 0 ? "+" : ""}${macroStats.ewt.changePct.toFixed(2)}%` : (loading || refreshing ? "取得中..." : "-")}
                 </span>
               </div>
               <div style={{
-                fontSize: "0.76rem", fontWeight: 600,
+                fontSize: "0.75rem", fontWeight: 600,
                 color: !macroStats.sox || macroStats.sox.price <= 0
                   ? "var(--text-muted)"
-                  : macroStats.sox.changePct >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
+                  : (macroStats.ewt?.changePct ?? macroStats.sox.changePct) >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50")
               }}>
                 {!macroStats.sox || macroStats.sox.price <= 0
-                  ? (loading || refreshing ? "⏳ 正在同步國際半導體行情..." : "暫無即時連動報價")
-                  : macroStats.sox.changePct >= 1.0
-                  ? "🚀 費半大漲，台股半導體族群開盤正面激勵"
-                  : macroStats.sox.changePct <= -1.0
-                  ? "⚠️ 費半重挫，留意電子權值開盤回檔壓力"
-                  : "⚖️ 國際科技股平穩，台股回歸基本面震盪"}
+                  ? (loading || refreshing ? "⏳ 正在同步國際半導體與 MSCI 行情..." : "暫無即時連動報價")
+                  : macroStats.sox.changePct >= 1.0 || (macroStats.ewt?.changePct ?? 0) >= 1.0
+                  ? "🚀 費半／MSCI 台灣走強，外資夜盤偏多有利台股開盤"
+                  : macroStats.sox.changePct <= -1.0 || (macroStats.ewt?.changePct ?? 0) <= -1.0
+                  ? "⚠️ 費半／MSCI 台灣走弱，留意電子權值開盤回檔壓力"
+                  : "⚖️ 國際科技股與 MSCI 台灣平穩，台股回歸基本面震盪"}
               </div>
             </>
           )}
@@ -508,6 +517,33 @@ export function MarketOverviewTab({ onNavigateToAnalysis }: MarketOverviewTabPro
               </div>
             </>
           )}
+        </div>
+      </div>
+
+      {/* ─── 📅 MSCI 季度調整日曆與新興市場外資動向列 ────────────────────── */}
+      <div style={{
+        display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px",
+        padding: "9px 14px", borderRadius: "8px", marginBottom: "16px", fontSize: "0.80rem",
+        background: msciStatus.isRebalanceWindow
+          ? (isWarm ? "rgba(217, 119, 6, 0.14)" : "rgba(245, 158, 11, 0.16)")
+          : (isWarm ? "rgba(2, 132, 199, 0.08)" : "rgba(56, 189, 248, 0.08)"),
+        border: msciStatus.isRebalanceWindow
+          ? "1px solid rgba(217, 119, 6, 0.45)"
+          : (isWarm ? "1px solid rgba(2, 132, 199, 0.25)" : "1px solid rgba(56, 189, 248, 0.25)"),
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 700, color: msciStatus.isRebalanceWindow ? (isWarm ? "#b45309" : "#fbbf24") : (isWarm ? "#0369a1" : "#38bdf8") }}>
+          <span>📅</span>
+          <span>{msciStatus.summaryText}</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", color: "var(--text-secondary)", fontSize: "0.76rem" }}>
+          <span>
+            MSCI 新興市場 (EEM)：
+            <b style={{ color: !macroStats.eem || macroStats.eem.price <= 0 ? "var(--text-muted)" : macroStats.eem.changePct >= 0 ? (isWarm ? "#dc2626" : "#ff5252") : (isWarm ? "#15803d" : "#4caf50") }}>
+              {macroStats.eem && macroStats.eem.price > 0
+                ? `${macroStats.eem.price.toFixed(2)} (${macroStats.eem.changePct >= 0 ? "+" : ""}${macroStats.eem.changePct.toFixed(2)}%)`
+                : (loading || refreshing ? "取得中..." : "-")}
+            </b>
+          </span>
         </div>
       </div>
 

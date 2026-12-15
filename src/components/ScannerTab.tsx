@@ -10,6 +10,7 @@ import twseFundamentals from "../utils/twse_mops_fundamentals.json";
 import { HardwareBadge } from "./HardwareBadge";
 import { useAppTheme } from "../utils/theme";
 import { getCachedStocks, subscribeStocks, ensureStocksLoaded, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
+import { isMsciTaiwanStock } from "../utils/msciTaiwan";
 
 interface ScanResult {
   symbol: string;
@@ -29,6 +30,7 @@ interface ScanResult {
 
 const MARKETS = [
   { label: "全部上市+上櫃+興櫃", value: "ALL" },
+  { label: "🌐 MSCI 台灣成分股 (外資核心權值)", value: "MSCI" },
   { label: "全部上市股 (.TW)", value: "TW" },
   { label: "全部上櫃股 (.TWO)", value: "TWO" },
   { label: "全部興櫃股", value: "EMG" },
@@ -77,6 +79,7 @@ function getStockEntriesByMarket(market: string): StockEntry[] {
     if (!isCommonStockOrValidEtf(s.symbol, market)) return false;
     const code = s.symbol.split(".")[0];
     if (market === "ALL") return true;
+    if (market === "MSCI") return isMsciTaiwanStock(code);
     if (market === "TW") return s.symbol.endsWith(".TW");
     if (market === "TWO") return s.symbol.endsWith(".TWO") && s.market !== "興櫃";
     if (market === "EMG") return s.market === "興櫃";
@@ -756,7 +759,14 @@ export const ScannerTab: React.FC<{ onAnalyze?: (sym: string) => void }> = ({ on
                   <tr key={`${r.symbol}-${i}`} style={rowBg ? { backgroundColor: rowBg } : undefined}>
                     <td>{badgeMode(r)}</td>
                     <td style={{ color: "var(--accent-blue)", fontWeight: 600 }}>{r.symbol.split(".")[0]}</td>
-                    <td>{r.name}</td>
+                    <td>
+                      {r.name}
+                      {isMsciTaiwanStock(r.symbol) && (
+                        <span style={{ marginLeft: "5px", fontSize: "0.66rem", padding: "1px 5px", borderRadius: "8px", background: isWarm ? "rgba(2, 132, 199, 0.12)" : "rgba(56, 189, 248, 0.18)", color: isWarm ? "#0369a1" : "#38bdf8", fontWeight: 700 }}>
+                          MSCI
+                        </span>
+                      )}
+                    </td>
                     <td>
                       {r.aiWinRate !== undefined ? (
                         <div>

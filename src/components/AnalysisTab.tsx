@@ -17,6 +17,7 @@ import { useAppTheme } from "../utils/theme";
 import { getCachedStocks, subscribeStocks, getStocksLoadingState, subscribeStocksLoading, StockEntry } from "../utils/stocks";
 import { getCompanyBusinessSummary, cleanBusinessSummary } from "../utils/companyProfiles";
 import { fetchLiveCompanyProfile, LiveCompanyProfile } from "../utils/platform";
+import { getMsciStockBadge, getMsciRebalanceStatus } from "../utils/msciTaiwan";
 
 // ─── 大盤與指數專用定義與說明字典 ─────────────────────────────────────────
 const INDEX_INFO_MAP: Record<string, { name: string; region: string; type: string; desc: string }> = {
@@ -789,11 +790,61 @@ export const AnalysisTab: React.FC<Props> = ({ initialSymbol }) => {
             <>
               {/* 股票名稱與現價 */}
               <div style={{ marginBottom: "12px" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <div style={{ fontSize: "1.15rem", fontWeight: 700, color: isWarm ? "#18181b" : "var(--text-primary)" }}>{info.name}</div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "1.15rem", fontWeight: 700, color: isWarm ? "#18181b" : "var(--text-primary)" }}>{info.name}</span>
+                    {(() => {
+                      const msci = !isIndex ? getMsciStockBadge(info.symbol) : null;
+                      if (!msci) return null;
+                      return (
+                        <span
+                          title={msci.tooltip}
+                          style={{
+                            fontSize: "0.70rem",
+                            fontWeight: 700,
+                            padding: "2px 7px",
+                            borderRadius: "10px",
+                            background: msci.isMember
+                              ? (isWarm ? "rgba(2, 132, 199, 0.12)" : "rgba(56, 189, 248, 0.18)")
+                              : (isWarm ? "rgba(126, 34, 206, 0.10)" : "rgba(168, 85, 247, 0.18)"),
+                            color: msci.isMember
+                              ? (isWarm ? "#0369a1" : "#38bdf8")
+                              : (isWarm ? "#7e22ce" : "#c084fc"),
+                            border: msci.isMember
+                              ? "1px solid rgba(56, 189, 248, 0.4)"
+                              : "1px solid rgba(168, 85, 247, 0.35)",
+                          }}
+                        >
+                          {msci.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
                   <AddToWatchlistBtn symbol={info.symbol} text="⭐ 加入收藏" style={{ fontSize: "0.8rem", padding: "4px 10px" }} />
                 </div>
-                <div style={{ fontSize: "0.82rem", color: isWarm ? "#57534e" : "#94a3b8", marginBottom: "6px" }}>{info.symbol}</div>
+                <div style={{ fontSize: "0.82rem", color: isWarm ? "#57534e" : "#94a3b8", marginBottom: "4px" }}>{info.symbol}</div>
+                {(() => {
+                  const msci = !isIndex ? getMsciStockBadge(info.symbol) : null;
+                  if (!msci?.isMember) return null;
+                  const reb = getMsciRebalanceStatus();
+                  return (
+                    <div style={{
+                      fontSize: "0.72rem",
+                      marginBottom: "6px",
+                      padding: "4px 8px",
+                      borderRadius: "6px",
+                      background: reb.isRebalanceWindow
+                        ? (isWarm ? "rgba(217, 119, 6, 0.14)" : "rgba(245, 158, 11, 0.16)")
+                        : (isWarm ? "rgba(2, 132, 199, 0.07)" : "rgba(56, 189, 248, 0.08)"),
+                      color: reb.isRebalanceWindow
+                        ? (isWarm ? "#b45309" : "#fbbf24")
+                        : (isWarm ? "#0369a1" : "#7dd3fc"),
+                      fontWeight: 600,
+                    }}>
+                      📅 {reb.summaryText}
+                    </div>
+                  );
+                })()}
                 <div style={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
                   <span style={{ fontSize: "1.6rem", fontWeight: 700, color: changeAmt != null && changeAmt >= 0 ? (isWarm ? "#dc2626" : "var(--accent-red)") : (isWarm ? "#15803d" : "var(--accent-green)") }}>
                     {fmtPrice(info.current_price?.value)}
